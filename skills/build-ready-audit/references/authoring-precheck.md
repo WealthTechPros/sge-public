@@ -22,3 +22,25 @@ blocks issue creation** (exit 0 on either verdict; blank issues stay enabled). A
 `NOT_READY` here means the same author who has the context can fix the gap before
 the sweep ever sees it; a clean issue produces one quiet `READY` line. The
 authoritative gate is still the skill's full Step 2 run at dispatch time.
+
+## Shortlist a backlog
+
+Run the batch helper from the root of the SGE source checkout.
+
+```bash
+gh api --method GET search/issues -f 'q=org:ORG is:issue is:open' -F per_page=100 --paginate --slurp \
+  | node scripts/build-ready-batch.mjs --limit 16
+```
+
+Reconcile each repo's shortlist with `scripts/reconcile-worklist.mjs`, then
+run the full audit on the remaining work. Check `partialUnchecked` and open PR
+overlap before claiming a lane. Issues without decision advisories rank first,
+then the smallest issues within each group. Decision prose is an advisory for
+the auditor. An existing routing or dispatch label, an assignment, a body gap,
+or a large size excludes an issue from the shortlist.
+
+The JSON report includes counts for the whole search. Use `--details` to list
+excluded issues and their reasons. The report omits issue bodies and makes no
+changes. Use a repo query and `--dispatch-label NAME` for a repo with a custom
+label. If Search reports incomplete results or more than 1,000 matches, split
+the query by repository or date range and rerun it.
