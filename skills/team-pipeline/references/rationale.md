@@ -25,75 +25,24 @@ Phase 2 PR monitor MUST all use the named `Task` form so they are stoppable when
 
 ---
 
-## Wave model — why waves exist
+## Wave model
 
-The orchestrator dispatches at most `WAVE_SIZE` lanes (default 3, ceiling 5 —
-see [Lane cap vs ceiling](#lane-cap-vs-ceiling) below) at once and watches
-each wave land before the next begins. This prevents the observed pattern of
-8+ lanes dispatched simultaneously with no observability. An unbounded
-fan-out also trips the Anthropic rate limit and kills in-flight agents
-(observed in a live session), which is why `agentMax` is hard-clamped at 15.
+The orchestrator watches each implementation wave land before starting another.
+The resolved `waveSize` bounds the concurrent build lanes. Review agents run per
+PR under their own review budget.
 
-### Wave-cap ceiling — why the number, and its history
+The pipeline defaults to at most three implementation agents. An explicit
+`--agents N` can request more, up to the 15-agent ceiling. The wave defaults to
+that agent count. `--wave-size`, repo caps and host capacity can reduce it.
+This keeps automatic runs small and lets operators opt into larger waves.
+The default reflects an engagement where around ten parallel implementation
+agents produced 19,000 lines that were closed unmerged the same day. That run
+gave no evidence of API or review capacity at that concurrency.
 
-The hard ceiling exists to protect against two real failure modes, **not** as an
-arbitrary throughput knob: (1) **Anthropic API rate-limit exhaustion** — too many
-concurrent heavy sessions trip the org's requests/min or tokens/min limit and
-kill in-flight agents mid-lane; and (2) **local resource contention** — each lane
-peaks at ~3 cores (type-check + tests + lint) and its own worktree, so unbounded
-lanes saturate the host. The ceiling is the backstop that keeps both bounded
-regardless of what `--wave-size`/`--agents` an operator passes.
-
-**History:**
-
-- **Cap was 3** originally — a conservative default chosen before any headroom
-  measurement existed.
-- **Raised to 5 on 2026-07-15**, with **explicit operator approval**, following
-  the 2026-07-15 throughput audit. The audit found the flat `3` was the single
-  biggest lever on new-PR arrival rate and was throttling sessions far below the
-  actual API/resource constraint (a ~15-issue queue yielded only ~7 merges across
-  a 3-hour session). Review agents are not wave-gated (they spawn per-PR), so the
-  cap binds only on build lanes. `5` was chosen as a **conservative step — not the
-  `10` originally requested** — precisely because the ceiling guards a real
-  invariant.
-- **Further raises are not free.** Any increase beyond 5 requires **re-validating
-  Anthropic rate-limit headroom at the new level** (confirm the org plan sustains
-  N concurrent heavy sessions without tripping requests/min or tokens/min) before
-  the number moves again. Do not raise it on throughput desire alone.
-
-Note: this is a different knob from `fleet-dispatch`'s `--repo-agents` (per-repo
-build concurrency across a fleet) and its own `--wave-size` (repo-lanes per wave);
-raising this team-pipeline cap does not touch those.
-
----
-
-## Lane cap vs ceiling
-
-The **hard ceiling** (5 for `--wave-size`, 15 for `--agents`) answers "how far
-can an operator who has deliberately validated headroom push this?" — see the
-history above. The separate **default** — what runs when `--agents`/
-`--wave-size` are simply left off — answers a different question: "what is
-safe to run before anyone has measured anything?" Those are not the same
-number, and conflating them let an unmeasured session fan out further than
-its evidence supported.
-
-**Why a default below the ceiling, for solo/small orgs specifically:**
-observed in a real engagement, a single day of ~10 parallel implementation
-agents produced +19,000 lines of code that was closed unmerged the same day —
-replaced by an ~880-line script that did the actual job. Nothing about that
-day validated Anthropic rate-limit headroom or reviewer capacity for 10
-concurrent lanes; it just used the number that was available. A smaller
-default forces that validation to be an explicit, visible choice
-(`--agents N` past 3) rather than an accident of core count or habit.
-
-**The fix is additive, not a rollback of the 3→5 ceiling raise.** That raise
-(above) was made deliberately, with a throughput audit and explicit operator
-approval, for operators who had already measured their headroom — it is
-unaffected. This change only lowers what happens when nobody has specified a
-number at all: `agentMax` now default-caps at `min(computed, 3)` instead of
-`min(computed, 15)`. An operator who knows their environment can support more
-still gets it, on request, via `--agents N` (up to the unchanged hard
-ceiling) — the default just stops assuming that on their behalf.
+The original three-lane wave ceiling rose to five after the July 2026 throughput
+audit. The separate five-lane ceiling has been retired. The effective agent
+limit and the existing resource, CI and budget gates bound dispatch.
+`fleet-dispatch` has separate controls for repo lanes and per-repo agents.
 
 ---
 

@@ -17,8 +17,8 @@ queue drain.)
 **Deadline arithmetic (Phase 0 overlay)** — compute the deadline first
 (`DURATION_SECS` = `Nm*60` or `Nh*3600`; `DEADLINE = $(date -u +%s) +
 DURATION_SECS`) and add `"deadline"`, `"durationSecs"`, `"stopReason": null` to
-Phase 0 state. All other Phase 0 guarantees (agentMax ≤ 15, waveSize ≤ 5,
-staleKill, budgets) apply **unchanged**.
+Phase 0 state. The normal Phase 0 limits still apply, including `agentMax` ≤ 15,
+`waveSize` ≤ `agentMax`, the stale-lane timeout and the budgets.
 
 **Discover → gate → decompose front end (Phase 1 overlay).** Prefer the gated
 front end over the raw list: discover via `/sge:available-issues`, reconcile

@@ -47,11 +47,10 @@ state; the convention's proposed extensions are wired separately.
 
 ## Phase 0 — cap file (#2488)
 
-After computing `agentMax`/`waveSize` per core SKILL.md's formulas (and
-applying any explicit `--agents`/`--wave-size` overrides, which still take
-precedence), run `resolve-limits.sh` and **use its output** for the values
-written into `/tmp/team-pipeline-state.json` — do not skip this even when no
-cap file exists, since it also enforces the hard ceilings:
+After computing `agentMax` and `waveSize` from the defaults or explicit flags,
+run `resolve-limits.sh` and use its output in `/tmp/team-pipeline-state.json`.
+Even without a repo cap file, the resolver enforces the agent ceiling and
+bounds the wave by the effective agent count.
 
 ```bash
 LIMITS_JSON=$(bash "${CLAUDE_PLUGIN_ROOT:-.}/skills/team-pipeline/assets/resolve-limits.sh" "$agentMax" "$waveSize")
@@ -63,10 +62,10 @@ CAPPED=$(printf '%s' "$LIMITS_JSON" | jq -r .capped)
 
 The script reads `.claude/sge-limits.json` at the repo root by default (or
 `$CAP_FILE` if set) — `{"maxAgents":N,"maxWaveSize":N}`, either key optional —
-and only ever **lowers** `agentMax`/`waveSize`, never raises them past the
-computed defaults or the hard ceilings (15 agents / 5 wave). Absent,
-unreadable, or malformed → the computed defaults pass through unchanged
-(`capped:false`), so this step is always safe to run unconditionally.
+and applies either cap when it lowers the corresponding value. When the file
+is absent, unreadable or has no usable caps, the requested limits are subject
+only to the 15-agent ceiling and `waveSize` ≤ `agentMax`. `capped` reports a
+reduction from the repo file.
 
 ---
 

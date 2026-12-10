@@ -8,9 +8,8 @@
 # crash row (2026-08-29: 7 concurrent lanes, new-worktree.sh timed out at 5m).
 #
 # This script resolves the effective agentMax/waveSize by honouring an
-# optional repo-level cap file when present, falling back to the existing
-# nproc-based Phase 0 defaults when absent — never raising above whatever the
-# caller's own --agents/--wave-size flags or the hard ceilings already impose.
+# optional repo-level cap file when present and using the Phase 0 inputs
+# when absent. The repo caps can only lower the requested limits.
 #
 # Cap file: .claude/sge-limits.json at the repo root, e.g.:
 #   { "maxAgents": 3, "maxWaveSize": 3 }
@@ -22,9 +21,7 @@
 #   * resolve_limits <computed_agent_max> <computed_wave_size> [cap_file] ->
 #     prints one JSON line to stdout:
 #       {"agentMax":<N>,"waveSize":<N>,"capFile":"<path or empty>","capped":<bool>}
-#     agentMax is hard-clamped to <=15, waveSize to <=5, exactly as Phase 0's
-#     own ceilings do — a cap file can only LOWER the effective number, never
-#     raise it past those absolutes.
+#     agentMax is capped at 15. waveSize cannot exceed the effective agentMax.
 #   * Sourceable: sourcing (BASH_SOURCE[0] != $0) defines the helpers and
 #     returns without running main.
 #   * main() (script-invoked): `resolve-limits.sh <computed_agent_max>
@@ -39,7 +36,6 @@
 # NO `set -e` at file scope: this file is sourced by the test suite.
 
 _HARD_MAX_AGENTS=15
-_HARD_MAX_WAVE=5
 
 # json_int_field <json> <key> — extract an integer field's value, or empty
 # when absent/non-numeric. No jq dependency (keeps the fallback path
@@ -83,11 +79,9 @@ resolve_limits() {
     cap_file=""
   fi
 
-  # Hard ceilings always win, even over an (invalid) cap file that tried to
-  # raise above them — a cap file can only lower, never raise, the effective
-  # number past Phase 0's own absolutes.
+  # Resolve the wave against the final agent limit, including the repo cap.
   if [ "$agents" -gt "$_HARD_MAX_AGENTS" ] 2>/dev/null; then agents=$_HARD_MAX_AGENTS; fi
-  if [ "$wave" -gt "$_HARD_MAX_WAVE" ] 2>/dev/null; then wave=$_HARD_MAX_WAVE; fi
+  if [ "$wave" -gt "$agents" ] 2>/dev/null; then wave=$agents; fi
 
   printf '{"agentMax":%s,"waveSize":%s,"capFile":%s,"capped":%s}' \
     "$agents" "$wave" "$(_json_str "$cap_file")" "$capped"
