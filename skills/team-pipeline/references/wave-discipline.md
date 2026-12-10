@@ -2,7 +2,7 @@
 
 Moved verbatim from `SKILL.md` (issue #2917, 24 KB size budget).
 
-> **Wave discipline:** spawn at most `waveSize` (≤ 5) impl agents per wave. A
+> **Wave discipline.** Spawn at most the resolved `waveSize` implementation agents per wave. A
 > wave is "landed" when ≥1 lane opens a draft PR or is stale/hard-killed by the
 > time-box. Only after a wave lands may the next begin — enforced **before** the
 > resource gate (a secondary check within each wave dispatch).
