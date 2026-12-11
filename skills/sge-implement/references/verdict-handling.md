@@ -18,8 +18,9 @@ body with the Phase 2 sizing rubric — no fork, no preflight, ≤ 500 tokens of
 inline work — via the bundled scorer:
 
 ```bash
-gh issue view <N> --json body --jq .body | \
-  node "$SGE_ROOT/skills/lib/issue-prescorer.mjs"
+issue_json="$(bash "$SGE_ROOT/scripts/issue-read.sh" view "$N")" || exit 1
+issue_body="$(node -e 'const issue = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(issue.body ?? "")' <<<"$issue_json")" || exit 1
+printf '%s' "$issue_body" | node "$SGE_ROOT/skills/lib/issue-prescorer.mjs"
 # → { "tier": "SMALL"|"MEDIUM"|"LARGE"|"AMBIGUOUS", "score": N, "signals": {...}, "reason": "..." }
 ```
 
