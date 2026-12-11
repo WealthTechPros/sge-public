@@ -26,6 +26,8 @@
 #   issue-read.sh view  <number>
 #       Same JSON object shape for a single issue.
 #       `state` is OPEN|CLOSED.
+#       The idle daemon can pin its admitted GitHub issue body through
+#       SGE_IDLE_ISSUE_PIN (owner/name#number:sha256).
 #   issue-read.sh comments  <number>
 #       JSON array of the item's comments, oldest first: [{body, createdAt}].
 #       NOTHING else: the comment author (login, type, association, app,
@@ -499,6 +501,43 @@ _ir_main() {
       # applies its own strict issueKey character-class check before URL build.
       local alm
       alm="$(_ir_alm)" || exit 1
+      if [ "${SGE_IDLE_ISSUE_PIN+x}" ]; then
+        local pinned_repo pinned_number pinned_hash effective_repo issue_json
+        if ! [[ "$SGE_IDLE_ISSUE_PIN" =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*):([a-f0-9]{64})$ ]]; then
+          _ir_err 'view: invalid approved issue pin'
+          exit 1
+        fi
+        pinned_repo="${BASH_REMATCH[1]}"
+        pinned_number="${BASH_REMATCH[2]}"
+        pinned_hash="${BASH_REMATCH[3]}"
+        if [[ "$n" =~ ^0*$pinned_number$ ]]; then
+          effective_repo="${GH_REPO:-}"
+          if [ -z "$effective_repo" ]; then
+            effective_repo="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" || exit 1
+          fi
+          effective_repo="$(printf '%s' "$effective_repo" | tr '[:upper:]' '[:lower:]')"
+          effective_repo="${effective_repo#github.com/}"
+          if ! [[ "$effective_repo" =~ ^[a-z0-9_.-]+/[a-z0-9_.-]+$ ]]; then
+            _ir_err 'view: cannot determine the repository for the approved issue pin'
+            exit 1
+          fi
+          if [ "$effective_repo" != "$(printf '%s' "$pinned_repo" | tr '[:upper:]' '[:lower:]')" ]; then
+            _ir_err 'view: repository differs from the approved issue pin'
+            exit 1
+          fi
+          [ "$alm" = github ] || { _ir_err 'view: the approved issue pin requires the GitHub tracker'; exit 1; }
+          _ir_require_github || exit 1
+          # Do not offer the verifier partial output from a failed GitHub read.
+          if ! issue_json="$(gh issue view "$pinned_number" --repo "github.com/$pinned_repo" \
+            --json "number,title,body,labels,assignees,state" 2>/dev/null)"; then
+            _ir_err 'view: unable to read the approved GitHub issue'
+            exit 1
+          fi
+          printf '%s\n' "$issue_json" | node "$_IR_SCRIPT_DIR/dispatch-gate.mjs" \
+            check-pinned-view "$pinned_number" "$pinned_hash"
+          return $?
+        fi
+      fi
       if [ "$alm" = "jira" ]; then
         _ir_jira_view "$n"
       elif [ "$alm" = "azdo" ]; then

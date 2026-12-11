@@ -30,7 +30,7 @@ A fork inherits the parent's full context, including its original directive (e.g
 | Check Cortex cache for this issue/spec before reading | `search_nodes` (sge-memory, if available) |
 | Populate Cortex after a cache miss | `create_entities` (sge-memory, if available) |
 | Locate CLAUDE.md, capability model, spec files | Read / Grep / Glob |
-| Fetch issue body/comments | Bash via `gh issue view` |
+| Fetch issue body/comments | Bash via `issue-read.sh view` and `issue-read.sh comments` |
 | Find the tracking issue for a spec id | Bash via `gh issue list` |
 | Post the classification comment (audit trail) | Bash via `gh issue comment` |
 | Check spec history for context on why a clause exists | Bash via `git log` / `git show` |
@@ -64,7 +64,7 @@ A fork inherits the parent's full context, including its original directive (e.g
 > Routed via `scripts/issue-read.sh` as a **real Bash tool call**, the issue number parsed from your own invocation text and passed as a safely-quoted argument — never a preload injection line. Why: [`references/issue-fetch-rationale.md`](references/issue-fetch-rationale.md).
 > ```bash
 > bash "$SGE_ROOT/scripts/issue-read.sh" view "<ISSUE-NUMBER>" \
->   || echo "NO_ISSUE_LOADED — pass an issue number"
+>   || { echo "NO_ISSUE_LOADED — stop and check the issue number, target repository and tracker" >&2; exit 1; }
 > ```
 
 ### Hard stop — no positional issue argument (issues #1160, #1764)
@@ -83,7 +83,7 @@ ISSUE_NUM="$(printf '%s' "$INVOCATION_TEXT" | grep -oE '#?[0-9]+' | grep -oE '[0
 if [ -n "$ISSUE_NUM" ]; then
   # A number WAS found — this is the self-load path, never NO_TARGET_ISSUE.
   bash "$SGE_ROOT/scripts/issue-read.sh" view "$ISSUE_NUM" \
-    || echo "NO_ISSUE_LOADED — pass an issue number"
+    || { echo "NO_ISSUE_LOADED — stop and check the issue number, target repository and tracker" >&2; exit 1; }
   # proceed to Step 0 with this issue number; do not emit the refusal JSON.
 else
   # Only NOW, with no number found anywhere, is refusal correct.
