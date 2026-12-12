@@ -26,6 +26,7 @@ does not double-count.
 | Host | Metering | Why |
 |---|---|---|
 | Claude Code | Supported | The `Stop` payload carries `transcript_path`, and the transcript records per-message `usage`. |
+| Codex | Unavailable with this producer | Codex emits token counts through a different interface. A Codex producer can use the documented [`PostModelRequest` token-usage field](https://learn.chatgpt.com/docs/hooks#premodelrequest-and-postmodelrequest). |
 | GitHub Copilot CLI | **Not supported** | The producer depends on a Claude Code-format transcript with per-message `usage` blocks. That contract has not been validated against Copilot CLI hook payloads, and SGE ships no Copilot-specific producer. Treat any Copilot CLI token figures from this hook as unverified. |
 | Other hosts | Not supported | Same dependency. |
 
