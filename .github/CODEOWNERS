@@ -1,0 +1,7 @@
+# Every change needs an approving review from Rob Duncan or Dave Howard before it
+# merges (Rob, 13 Dec 2026). Auto-merge stays on: it fires only after one of them
+# approves. CODEOWNERS names who may give that approval. It becomes a gate once a
+# ruleset or branch protection on the default branch requires review from Code Owners
+# with 1 approving review. Bot approvals (wtp-automation, CodeRabbit) do not count,
+# because bots are not code owners.
+* @robaduncan @Howarddj01
