@@ -1555,7 +1555,7 @@ case "$CMD" in
     # parent env, so one exported variable removes the capability — it cannot be
     # talked past. `pass` is also the sole place --auto-merge is armed, so
     # refusing the whole action covers auto-merge arming too. Distinct exit 4.
-    if [[ "${SGE_REVIEW_ADVISORY:-}" == "1" ]]; then
+    if [[ "${SGE_REVIEW_ADVISORY:-}" == "1" && "${SGE_REVIEW_DEFER_GATE:-}" != "1" ]]; then
       echo "refusing: SGE_REVIEW_ADVISORY=1 — advisory (review-only) dispatch: 'pass' cannot move the $REVIEWED gate or arm auto-merge (issue #754)" >&2
       echo "Post the review verdict as a comment (mode: advisory) instead. To promote the gate, re-run without SGE_REVIEW_ADVISORY set in the environment." >&2
       exit 4
@@ -2035,6 +2035,17 @@ case "$CMD" in
         echo "run a delta re-review of the new commits, then pass with the new head" >&2
         exit 1
       fi
+    fi
+    if [[ "${SGE_REVIEW_DEFER_GATE:-}" == "1" ]]; then
+      [[ "$SKIP_THREAD_CHECK" == false && "$SKIP_FOLLOWUP_CHECK" == false && "$SKIP_CLAIM_CHECK" == false ]] || {
+        echo 'refusing deferred gate: pass validation cannot skip guards' >&2; exit 11;
+      }
+      # Preserve every pass validation above without publishing a label that
+      # another workflow could merge on before controller head/base admission.
+      [[ "$_PASS_GL_WORD" == "pass" ]] || { echo 'refusing deferred gate: trusted PASS required' >&2; exit 11; }
+      source "$(dirname "${BASH_SOURCE[0]}")/deferred-gate.sh"
+      sge_defer_gate "$PR" "$_PASS_HEAD" || exit 11
+      exit 0
     fi
     ensure_labels
     # Delete the claim comment before the label swap (issue #1312 AC4).

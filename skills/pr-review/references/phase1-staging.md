@@ -37,6 +37,7 @@ case " $ARGUMENTS " in
   *" --no-fix "*)       REVIEW_MODE="no-fix" ;;
   *" --no-automerge "*) REVIEW_MODE="no-automerge" ;;
 esac
+[ "${SGE_REVIEW_DEFER_GATE:-}" = 1 ] && REVIEW_MODE="no-fix"
 # rl_pr_state (short-circuit gate) and rl_head_sha both READ pulls/$PR only —
 # mutually independent, so issue them concurrently, then evaluate the gate.
 rl_pr_state "$PR" &                                              # short-circuit inputs (#699)
