@@ -12,6 +12,14 @@ that successful validation; the controller checks current head/base, reviewer
 identity and technical gates before its formal approval and normal admission.
 FAIL still follows the existing failure gate. Do not request provider reviews.
 
+The controller retains its review claim throughout this dispatch. `start-review`
+validates the injected `SGE_REVIEW_DEFER_CLAIM_TOKEN` (comment ID and dispatch
+nonce), the handoff owner, live claim and label, then resets only the local
+attestation ledger. It never replaces that claim. `heartbeat` and `fail` also
+leave it unchanged; the controller handles heartbeat and terminal cleanup.
+Never force a deferred claim or remove the controller's marker on exit. A claim
+mismatch fails closed even if the owner string happens to match.
+
 
 The daemon also sends `--advisory` and `SGE_REVIEW_ADVISORY=1` as a compatibility
 backstop: an older installed skill cannot publish a gate label or formal
