@@ -14,6 +14,15 @@ const MAX_NAME = 80, MAX_TYPE = 40, MAX_FACT = 160;
 // read from read_graph to a local-stdio search_nodes call, capped at 3 hits.
 const query = process.env.SGE_CORTEX_PREASK_QUERY || '';
 const MAX_ITEMS = query ? 3 : 8;
+// Hard budget on the injected entry text (SPEC-108 2.1e), in characters of the
+// rendered "- [type] name: fact" lines; about 4 characters per token. The default
+// is the size of MAX_ITEMS full-length entries, so it only bites when lowered.
+// It can lower what is shown, never lift the item cap. Whole entries are dropped,
+// never cut mid-way, and the first entry always shows.
+const LINE_OVERHEAD = 8; // "- [" + "] " + ": " + newline
+const DEFAULT_BUDGET = MAX_ITEMS * (MAX_TYPE + MAX_NAME + MAX_FACT + LINE_OVERHEAD);
+const rawBudget = Number(process.env.SGE_CORTEX_RECALL_MAX_CHARS);
+const budget = Number.isFinite(rawBudget) && rawBudget > 0 ? Math.min(rawBudget, DEFAULT_BUDGET) : DEFAULT_BUDGET;
 const timeoutMs = Number(process.env.SGE_CORTEX_RECALL_TIMEOUT_MS) || 4000;
 const bundle = process.env.SGE_CORTEX_BUNDLE ||
   (process.env.CLAUDE_PLUGIN_ROOT && resolve(process.env.CLAUDE_PLUGIN_ROOT, 'mcp/sge-cortex/dist/sge-cortex.bundle.mjs'));
@@ -65,12 +74,30 @@ child.stdout.on('data', (d) => {
       clearTimeout(timer);
       if (m.error || m.result?.isError) { child.kill(); unavailable('error'); }
       let graph; try { graph = JSON.parse(m.result.content[0].text); } catch { child.kill(); unavailable('bad-response'); }
-      const items = (graph.entities || [])
-        .filter((e) => query || DURABLE.has(e.entityType))
-        .slice(0, MAX_ITEMS)
-        .map((e) => ({ type: clean(e.entityType, MAX_TYPE), name: clean(e.name, MAX_NAME), fact: clean((e.observations || [])[0], MAX_FACT) }));
+      // De-duplicate before capping, so a repeated name or a fact already shown
+      // under another name does not use up a slot (entries with no fact are kept).
+      // Keys are what was stored, not what is shown: two facts that redact or
+      // truncate to the same text are still different entries.
+      const key = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const seenNames = new Set(), seenFacts = new Set();
+      const unique = [];
+      for (const e of graph.entities || []) {
+        if (!query && !DURABLE.has(e.entityType)) continue;
+        const item = { type: clean(e.entityType, MAX_TYPE), name: clean(e.name, MAX_NAME), fact: clean((e.observations || [])[0], MAX_FACT) };
+        const nameKey = key(e.name), factKey = key((e.observations || [])[0]);
+        if (seenNames.has(nameKey) || (factKey && seenFacts.has(factKey))) continue;
+        seenNames.add(nameKey); if (factKey) seenFacts.add(factKey);
+        unique.push(item);
+      }
+      const items = [];
+      let used = 0;
+      for (const item of unique) {
+        const cost = item.type.length + item.name.length + item.fact.length + LINE_OVERHEAD;
+        if (items.length >= MAX_ITEMS || (items.length > 0 && used + cost > budget)) break;
+        items.push(item); used += cost;
+      }
       child.kill();
-      out({ status: items.length ? 'ok' : 'empty', items });
+      out({ status: items.length ? 'ok' : 'empty', items, omitted: unique.length - items.length });
     }
   }
 });
