@@ -38,9 +38,11 @@ Read/Grep/Glob for diff/spec files → Bash for the quality suite → `gh` for t
 
 `$ARGUMENTS` is the PR number; if omitted, resolve from the branch.
 
+Injected `SGE_REVIEW_DEFER_GATE=1` requires the [deferred gate contract](references/deferred-gate.md): full COMMENT review, base pin and no worker promotion.
+
 ### Review modes (issue #754) — `--no-automerge` per SPEC-090
 
-Default = merge-gate owner (claims gate, moves labels, fixes safe issues inline, arms auto-merge). Flags narrow it, mechanically enforced: `--no-fix`, `--no-automerge`, `--advisory` (review-only), `--shadow` (#2651). **Backstop:** `SGE_REVIEW_ADVISORY=1`/`SGE_REVIEW_SHADOW=1` set **inline on each `pr-labels.sh` call** (no cross-call shell state, #2656); `pass` refuses (**exit 4**/**9**). **Prose is NOT equivalent (sge#2508)** — `pass` applies the label regardless; use `--advisory`. Matrix + incident: [`mode-selection.md`](references/mode-selection.md#mode-flags-issue-754--no-automerge-per-spec-090).
+Default owns the gate. Flags: `--no-fix`, `--no-automerge`, `--advisory`, `--shadow` (#2651). Set advisory/shadow env backstops inline on every label call; `pass` refuses exits 4/9. [Full mode matrix](references/mode-selection.md#mode-flags-issue-754--no-automerge-per-spec-090).
 
 **Target repo (cross-repo / control-session):** act on the CWD repo; from elsewhere `cd "$("$SGE_ROOT/scripts/with-repo-cwd.sh" resolve owner/repo)" || exit 1` — **or** `export GH_REPO=owner/repo` for `gh`-only work (#662; `cd` preferred). Same-repo: unset. `$SGE_ROOT` resolved per Stage 0 below. [`gh-repo`](../gh-repo/SKILL.md).
 
@@ -71,6 +73,7 @@ case " $ARGUMENTS " in
   *" --no-fix "*) REVIEW_MODE="no-fix" ;;
   *" --no-automerge "*) REVIEW_MODE="no-automerge" ;;
 esac
+[ "${SGE_REVIEW_DEFER_GATE:-}" = 1 ] && REVIEW_MODE="no-fix"
 # Pod-gate guard (#1374, #1313): sge-implement/references/pod-gate-mode.md.
 if { [ "${SGE_GATE_OWNER:-}" = "pod" ] || [ "${SGE_REVIEW_OWNER:-}" = "daemon" ]; } && [ "${SGE_POD_REVIEW:-}" != "1" ]; then
   REVIEW_MODE="advisory"
@@ -304,11 +307,13 @@ fi
 # Pass (no Blockers), NON-DRAFT -> promote (shadow: shadow-pass). Else fail:
 # #2656: mode env INLINE per call, re-derived here; inherited env kept.
 case "$REVIEW_MODE $ARGUMENTS " in advisory*|*" --advisory "*) REVIEW_MODE=advisory ;; shadow*|*" --shadow "*) REVIEW_MODE=shadow ;; esac
+[ "${SGE_REVIEW_DEFER_GATE:-}" = 1 ] && REVIEW_MODE="no-fix"
 ADV=${SGE_REVIEW_ADVISORY:-}; SHD=${SGE_REVIEW_SHADOW:-}; case "$REVIEW_MODE" in advisory) ADV=1 ;; shadow) SHD=1 ;; esac
 if [ "$REVIEW_MODE" = "shadow" ]; then
   SGE_REVIEW_SHADOW=1 "$PL" shadow-pass "$PR"
 else
   AUTOMERGE_FLAG="--auto-merge"; [ "$REVIEW_MODE" = "no-automerge" ] && AUTOMERGE_FLAG=""
+  [ "${SGE_REVIEW_DEFER_GATE:-}" = 1 ] && AUTOMERGE_FLAG=""
   SGE_REVIEW_ADVISORY=$ADV SGE_REVIEW_SHADOW=$SHD "$PL" pass $PR $AUTOMERGE_FLAG --expect-head "$REVIEWED_HEAD"
 fi
 SGE_REVIEW_ADVISORY=$ADV "$PL" fail $PR --expect-head "$REVIEWED_HEAD"
