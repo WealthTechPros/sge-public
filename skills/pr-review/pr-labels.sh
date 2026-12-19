@@ -1353,8 +1353,26 @@ case "$CMD" in
     _sge_ensure_agent_bot_login ;;
 esac
 
+if [[ "${SGE_REVIEW_DEFER_GATE:-}" == 1 ]]; then
+  case "$CMD" in
+    heartbeat)
+      source "$(dirname "${BASH_SOURCE[0]}")/deferred-gate.sh"
+      sge_defer_claim || exit 11
+      echo "PR #$PR: controller owns the claim heartbeat"
+      exit 0 ;;
+    start-review|pass|fail|status|claim-status|review-coverage) : ;;
+    *)
+      echo 'refusing deferred worker claim/gate mutation: controller owns lifecycle' >&2
+      exit 11 ;;
+  esac
+fi
+
 case "$CMD" in
   start-review)
+    if [[ "${SGE_REVIEW_DEFER_GATE:-}" == 1 ]]; then
+      source "$(dirname "${BASH_SOURCE[0]}")/deferred-gate.sh"
+      sge_defer_claim || { echo 'refusing deferred review: controller claim mismatch' >&2; exit 11; }
+    else
     # Concurrency guard (issue #699 + #1312): pr-reviewing is the claim label.
     # Two independent review passes on the same PR burn a duplicate ~100k+ token
     # specialist fan-out for zero marginal value.
@@ -1514,6 +1532,7 @@ case "$CMD" in
       fi
     fi
     ensure_labels
+    fi
     # Reset the #883 attestation ledger — a fresh review pass starts with an
     # empty dispatched-reviewer roster (matches review-lib.sh rl_attest_reset).
     # A daemon-injected ledger (SGE_REVIEW_ATTEST_FILE, SPEC-090) keeps the DAEMON's
@@ -1534,6 +1553,10 @@ case "$CMD" in
       fi
     else
       : > "$_ATTEST_RESET" 2>/dev/null || echo "warning: could not reset the attestation ledger $_ATTEST_RESET (no ledger: the #883 backstop will not engage)" >&2
+    fi
+    if [[ "${SGE_REVIEW_DEFER_GATE:-}" == 1 ]]; then
+      echo "PR #$PR: controller claim preserved; review attestation reset"
+      exit 0
     fi
     add_label "$REVIEWING"
     remove_label "$REVIEWED"        # any prior pass is void once a review restarts
@@ -2114,6 +2137,12 @@ case "$CMD" in
     ;;
 
   fail)
+    if [[ "${SGE_REVIEW_DEFER_GATE:-}" == 1 ]]; then
+      source "$(dirname "${BASH_SOURCE[0]}")/deferred-gate.sh"
+      sge_defer_claim || exit 11
+      echo "PR #$PR: failure recorded by verdict; controller owns claim cleanup"
+      exit 0
+    fi
     # Advisory-mode mechanical guard (issue #754, extended #2238 M5): a
     # review-ONLY dispatch may post a verdict comment but must never move
     # merge-gate labels — including the changes-requested write `fail` now
