@@ -9,36 +9,17 @@ disable-model-invocation: true
 
 ## Role
 
-Operator reference for the SGE review daemon (SPEC-090 Layer 1): how it selects
-PRs, dispatches `/sge:pr-review --no-automerge` or the `/sge:pr-fix` lane, and
-the claim-mutex protocol it shares with every other review actor.
+Operator reference for the SGE review daemon (`services/review-daemon-poc/`, SPEC-090 Layer 1). It polls a fleet of repos for open, non-draft PRs and dispatches `/sge:pr-review --no-automerge` or, for a PR that is conflicting or has a failing required check, `/sge:pr-fix` via the [fix lane](#fix-lane--pr-warden-review--fix-never-merge). All code-host access goes through `HostPort` (`hostport.py`; GitHub, and Azure DevOps via `azdo_adapter.py`). Architecture and runbook: `services/review-daemon-poc/README.md`.
 
 ## Out of scope
 
 - Merging — neither daemon lane ever merges.
-- Performing a review itself (that is `/sge:pr-review`) or fixing CI (that is
-  `/sge:pr-fix`).
+- Performing a review itself (`/sge:pr-review`) or fixing CI (`/sge:pr-fix`).
 - Deploying or provisioning the daemon host (see its service README and IaC).
-
-The **review daemon** (`services/review-daemon-poc/`) polls a fleet of repos for
-open, non-draft PRs and dispatches `/sge:pr-review --no-automerge` against eligible
-candidates — or, for a PR that is conflicting or has a failing required check,
-`/sge:pr-fix` via the [fix lane](#fix-lane--pr-warden-review--fix-never-merge).
-Neither lane ever merges.  All code-host access goes through the provider-agnostic `HostPort`
-(`hostport.py`) so the daemon core is decoupled from host specifics (GitHub and Azure DevOps via AzdoHostAdapter, `azdo_adapter.py`).
-
-This document covers the **claim-mutex protocol** (issue #1312) in full — the
-mechanism that prevents double-review races across daemon pods, interactive
-orchestrators, and sge-implement Phase-7 lanes.
-
----
 
 ## Claim comment format (issue #1312)
 
-When any actor claims a PR for review it MUST post a machine-readable comment
-**alongside** the `pr-reviewing` label.  The comment identifies the owner and
-declares the TTL so any other actor can determine liveness without a timeline API
-call.
+Any actor that claims a PR for review MUST post this comment **alongside** the `pr-reviewing` label:
 
 ```
 ```sge-claim-metadata
@@ -52,74 +33,43 @@ call.
 | `claimedAt` | ISO-8601 string | UTC timestamp when the claim was placed. |
 | `ttl` | integer | Seconds before the claim is considered stale **if no heartbeat was posted**.  Default 900 (15 min). |
 
-The `pr-reviewing` **label** is the real mutex — it is the only signal that `pr-labels.sh` and `list_open_reviewable_changes` use for hard exclusion.  The claim comment is enrichment metadata for TTL-based staleness decisions.
+The `pr-reviewing` **label** is the real mutex: `pr-labels.sh` and `list_open_reviewable_changes` use only it for hard exclusion. The comment is metadata for TTL-based staleness.
 
----
+## Claim comment lifecycle (summary)
+
+```
+start-review / apply_review_marker
+  → add_label(pr-reviewing)           # label = real mutex
+  → post_claim_comment(owner, ttl)    # metadata enrichment
+
+  [review in progress]
+  → post_claim_heartbeat() every 600s # extends TTL window
+
+pass / fail / release_review_marker
+  → delete_claim_comment()            # metadata cleanup
+  → swap/remove labels                # label state machine
+```
 
 ## TTL self-heal logic (issue #1312 AC2)
 
-How a stale `pr-reviewing` claim is detected and reclaimed (TTL, heartbeats, what qualifies): [references/ttl-self-heal.md](references/ttl-self-heal.md).
-
----
+How a stale `pr-reviewing` claim is detected and reclaimed: [references/ttl-self-heal.md](references/ttl-self-heal.md).
 
 ## Skip-on-live-claim rule (issue #1312 AC3)
 
-Foreign `agent-working`/fresh `pr-fixing` claims skip both lanes ([shared protocol](../lib/shared-claim-protocol.md)).
+Foreign `agent-working`/fresh `pr-fixing` claims skip both lanes ([shared protocol](../lib/shared-claim-protocol.md)). Before claiming, every actor checks for a live claim:
 
-Before attempting to claim a PR, any actor checks for an existing live claim
-comment:
+1. `pr-labels.sh start-review <PR>` exits **3** on a live claim comment, without applying the label or posting a comment.
+2. The daemon's `apply_review_marker` re-reads the PR just before the label write and skips it if the label is already present.
 
-1. `pr-labels.sh start-review <PR>` calls `find_claim_comment` and tests
-   `claim_comment_live`.  If a live comment is found, it exits **3** without
-   applying the label or posting a new comment.
-
-2. The daemon's `apply_review_marker` does a fresh single-PR re-read before the
-   label write.  If the label is already present (placed by another actor), the
-   write is skipped — claim lost.
-
-Both checks are advisory best-effort (the label write has no compare-and-swap on
-GitHub); a narrow simultaneous-claim race can still result in two agents both
-believing they won.  The claim comment's `owner` field is the tiebreaker for
-human investigation; the daemon's double-dispatch window is accepted PoC scope
-(issue #1164 hardening).
-
-### Two-agent simultaneous claim scenario
-
-```
-Agent A                   Agent B
-  find_claim_comment → ∅    find_claim_comment → ∅   (both see no comment)
-  add_label(pr-reviewing)   add_label(pr-reviewing)  (both POST, both 200)
-  post_claim_comment(A)     post_claim_comment(B)    (both post comments)
-  → dispatches review       → sees label already set on re-read → skips
-```
-
-In practice Agent B's pre-write `_live_marker` read will see the label placed by
-Agent A (if A wins the label POST first), and B exits early.  Residual race
-window: milliseconds (label read → label write gap).
-
----
+The label write has no compare-and-swap, so two actors can both win within a window of milliseconds (label read → label write). The comment's `owner` field is the tiebreaker for human investigation.
 
 ## Draft-skip rule
 
-The daemon **never** claims or dispatches a draft PR.  Drafts signal lane
-ownership: an `sge-implement` Phase-7 or similar pipeline is the exclusive owner
-and runs its own review (issue #699, SPEC-090 §2.2).
-
-The skip is applied at two points:
-- **Poll time**: `list_open_reviewable_changes` excludes `isDraft=true` PRs.
-- **Dispatch time**: `is_still_reviewable` re-reads the PR and returns `False`
-  if it has become a draft since the poll snapshot.
-
-A PR that was non-draft at poll time but converted to draft before the daemon's
-claim write is caught by the `is_still_reviewable` guard in `_claim_and_dispatch`.
-
----
+The daemon **never** claims or dispatches a draft PR; a draft belongs to the lane that opened it. Checked at **poll time** (`list_open_reviewable_changes` excludes `isDraft=true`) and at **dispatch time** (`is_still_reviewable` re-reads the PR in `_claim_and_dispatch`).
 
 ## `--force-claim` protocol
 
-Use `--force-claim` **only** when a claim is provably orphaned and the normal
-TTL-based reclaim cannot clean it up fast enough.  It bypasses all liveness
-checks and takes over regardless of the claim comment's TTL.
+Bypasses all liveness checks and takes over whatever the claim's TTL. Use it **only** when a claim is provably orphaned: the owning agent is confirmed dead and the TTL self-heal has not yet fired, or the stale-claim sweep missed the PR (e.g. its claim comment was deleted). If a claim keeps needing it, fix the root cause.
 
 ```bash
 # Interactive takeover:
@@ -131,17 +81,6 @@ pr-labels.sh start-review <PR> --force-claim
 /sge:pr-review <PR> --no-automerge   # prompt carries --force-claim authorisation
 ```
 
-**When to use:**
-- The owning agent is confirmed dead (container OOMed, host rebooted) and the TTL
-  self-heal has not yet fired (claim < TTL).
-- An operator needs to force a review after the daemon's stale-claim sweep missed
-  the PR (e.g., comment was deleted manually, losing the claimedAt record).
-
-**Not a substitute for debugging:** if a claim keeps needing force-claim, the root
-cause (heartbeat posting failure, unexpectedly long reviews) should be fixed.
-
----
-
 ## Environment variables
 
 | Variable | Default | Effect |
@@ -152,50 +91,20 @@ cause (heartbeat posting failure, unexpectedly long reviews) should be fixed.
 | `REVIEW_DAEMON_CLAIM_TTL_SECONDS` | `2700` | Daemon's fallback reclaim TTL for label-only (pre-#1312) claims. |
 | `REVIEW_DAEMON_REPO` | unset | `owner/repo` single-repo mode. Wins over `REVIEW_DAEMON_ORGS` and App-scope enumeration. Mandatory on the PAT path. |
 | `GITHUB_APP_INSTALLATION_ID` | unset | The single App installation polled when `REVIEW_DAEMON_ORGS` is unset (legacy / default mode). Not read in multi-org mode. |
-| `REVIEW_DAEMON_ORGS` | unset | Comma-separated account logins (e.g. `WealthTechPros`): the **explicit allowlist** of App installations to poll, one installation token each. Unset/blank = single-installation mode (`GITHUB_APP_INSTALLATION_ID`). Requires App auth. Logins in `github_app_token.NEVER_POLL_ORGS` (e.g. `Professional-Performance-Portfolio`, dropped 2026-10-30 per sge#3204) are dropped even when listed here. See [Multiple orgs](#multiple-orgs). |
-
----
+| `REVIEW_DAEMON_ORGS` | unset | Comma-separated account logins: the **explicit allowlist** of App installations to poll. Unset/blank = single-installation mode. Requires App auth. See [Multiple orgs](#multiple-orgs). |
+| `REVIEW_DAEMON_POLL_INTERVAL_SECONDS` | `120` | Poll interval. Polling spends no model tokens; only dispatches do. |
+| `REVIEW_DAEMON_CONCURRENCY` | `2` | Parallel dispatches. Changes latency, not token spend; the 2nd worker runs only at queue depth > 1. |
 
 ## Multiple orgs
 
-The GitHub App can be installed on several accounts — including **client orgs
-that PR Warden must never review**. So the daemon never polls "every
-installation the App can see": with `REVIEW_DAEMON_ORGS` set it lists the App's
-installations (`GET /app/installations`, App JWT), keeps **only** those whose
-`account.login` is in the allowlist (exact whole-login match, case-insensitive
-— never a prefix/substring), and mints a separate installation token per kept
-installation.
+With `REVIEW_DAEMON_ORGS` set, the daemon lists the App's installations (`GET /app/installations`, App JWT) and keeps **only** those whose `account.login` is in the allowlist (exact whole-login match, case-insensitive).
 
-- **Explicit allowlist rule.** An org is reviewed only if it is named in
-  `REVIEW_DAEMON_ORGS`. Every other installation is skipped — no token is ever
-  minted for it — and each skip is logged once at startup
-  (`[token] skipping installation for account '<login>' ...`) so the exclusion
-  is visible in the daemon log.
-- **Never add a client org.** Client orgs the App is installed on for other
-  purposes (e.g. `MultreesInvestorServices`) must never appear in
-  `REVIEW_DAEMON_ORGS`. Adding an org is an owner decision, not a config tweak.
-- **Never-poll set.** Logins in `github_app_token.NEVER_POLL_ORGS` are dropped
-  at selection time even when allowlisted, with the recorded decision in the
-  startup log (`[token] dropping installation for account '<login>' ...`), and
-  `REVIEW_DAEMON_REPO` refuses a repo in such an org.
-  `Professional-Performance-Portfolio` was dropped from the repo set on
-  2026-10-30 (sge#3204): the wtp-sge App cannot read its commit statuses
-  (every statuses GET returned 403) and PPP merges stay the owner's call per
-  sge#3019 — the owner decided to drop the org rather than grant the App
-  `Commit statuses: read`. Re-adding it needs both the code entry removed and
-  the permission granted, by owner decision.
-- **Per-installation tokens.** Every GitHub call for a repo — polling,
-  claim/labels, comments, verdicts — uses that repo's own installation token,
-  and a dispatched review receives (`GH_TOKEN` / `SGE_REVIEW_APP_TOKEN`) only
-  the token for the PR's own org. A repo whose owner has no allowlisted
-  installation is refused (fail-closed; the dispatch gets no token).
-- **Missing installation.** An allowlisted org with no App installation logs a
-  loud `WARNING` at startup naming it; the daemon keeps running for the others.
-- **Precedence.** `REVIEW_DAEMON_REPO` (single-repo mode) and shadow mode keep
-  their narrower scope and ignore `REVIEW_DAEMON_ORGS`. Unset/blank
-  `REVIEW_DAEMON_ORGS` is today's single-installation behaviour, unchanged.
-
----
+- **Allowlist only.** Every other installation is skipped, no token is minted for it, and each skip is logged once at startup (`[token] skipping installation for account '<login>' ...`).
+- **Never add a client org** (e.g. `MultreesInvestorServices`). Adding an org is an owner decision, not a config tweak.
+- **Never-poll set.** Logins in `github_app_token.NEVER_POLL_ORGS` (e.g. `Professional-Performance-Portfolio`) are dropped even when allowlisted, with a startup log line (`[token] dropping installation for account '<login>' ...`), and `REVIEW_DAEMON_REPO` refuses a repo in such an org. Re-adding that org needs, by owner decision, both the code entry removed and `Commit statuses: read` granted to the App.
+- **Per-installation tokens.** Every GitHub call for a repo uses that repo's own installation token, and a dispatched review receives (`GH_TOKEN` / `SGE_REVIEW_APP_TOKEN`) only the token for the PR's own org. A repo whose owner has no allowlisted installation is refused (fail-closed).
+- **Missing installation.** An allowlisted org with no App installation logs a `WARNING` at startup; the daemon keeps running for the others.
+- **Precedence.** `REVIEW_DAEMON_REPO` (single-repo mode) and shadow mode ignore `REVIEW_DAEMON_ORGS`.
 
 ## Fix lane — PR Warden "review + fix, never merge"
 
@@ -214,105 +123,34 @@ operator values built in. Gates, env knobs and the policy-file shape:
 
 Approved PRs that fall behind are updated, and their approval is carried across a clean base update with no model call: [references/approval-carry.md](references/approval-carry.md).
 
----
+## Outage-aware dispatch (SPEC-103)
 
-## Claim comment lifecycle (summary)
-
-```
-start-review / apply_review_marker
-  → add_label(pr-reviewing)           # label = real mutex
-  → post_claim_comment(owner, ttl)    # metadata enrichment
-
-  [review in progress]
-  → post_claim_heartbeat() every 600s # extends TTL window
-
-pass / fail / release_review_marker
-  → delete_claim_comment()            # metadata cleanup
-  → swap/remove labels                # label state machine
-```
-
----
-
-## Outage-aware dispatch (SPEC-103, issue #1341)
-
-During a GitHub degradation event (the shared `is_github_degraded()` predicate), outage-caused timeouts and failures never shrink dispatch width or count against a PR: [references/outage-aware-dispatch.md](references/outage-aware-dispatch.md).
+During a GitHub degradation event (`is_github_degraded()`), outage-caused timeouts and failures never shrink dispatch width or count against a PR: [references/outage-aware-dispatch.md](references/outage-aware-dispatch.md).
 
 ## Self-healing quarantine
 
-A failed dispatch is classified `transient` (infra/auth/transient: raised, hook-terminate, 0 turns, SDK error before any turn or a rate-limit/overload/auth SDK error) or `pr` (reached model turns and still failed). Only `pr` counts toward `pr-review-stalled`; `transient` backs off (jittered exponential, via `transient_policy()`) with an uncounted `sge:dispatch-transient` breadcrumb. A daemon quarantine records an `sge:quarantine-head` HTML-comment marker carrying the head SHA and is auto-released when the head moves. Full rules: [references/self-healing-quarantine.md](references/self-healing-quarantine.md).
+A failed dispatch is `transient` (raised, hook-terminate, 0 turns, SDK error before any turn, or a rate-limit/overload/auth SDK error) or `pr` (reached model turns and still failed). Only `pr` counts toward `pr-review-stalled`; `transient` backs off (jittered exponential, `transient_policy()`) with an uncounted `sge:dispatch-transient` breadcrumb. A daemon quarantine records an `sge:quarantine-head` marker with the head SHA and is released when the head moves. [Full rules](references/self-healing-quarantine.md).
 
-## Token model and throughput tuning (issue #1324)
+## Pre-PR review and the daemon are complementary
 
-**Poll is free. Tokens are spent per dispatch.** The daemon's poll loop uses only
-the gh GraphQL API — zero model tokens per cycle. Tokens are consumed only when
-`claude -p` fires for a review. Parallelism (concurrency) changes wall-clock
-latency only; two workers at queue depth 1 are token-identical to one worker.
-Tune `REVIEW_DAEMON_POLL_INTERVAL_SECONDS` (default 120 s) and
-`REVIEW_DAEMON_CONCURRENCY` (default 2) freely — the cost driver is dispatches,
-not poll frequency or worker count.
+Never suppress the implement lane's Phase 5 review (`/sge:sge-review`, pre-PR) on daemon-covered repos. It stops a doomed PR costing a dispatch; the daemon's merge-gate review (`/sge:pr-review`) adds cross-author review, the gate label and auto-merge.
 
-**The 2nd worker fires only at queue depth > 1.** With concurrency=2 and one PR
-in the queue, `batch = candidates[:2]` yields a batch of one. No extra tokens,
-no extra REST calls — same behaviour as concurrency=1 on a solo queue.
+## Per-dispatch model routing
 
-## Pre-PR review and the daemon are complementary (issue #1324)
-
-The implement-lane's Phase-5 independent review (pre-PR, fresh-context
-`/sge:sge-review`) is **not duplicated** by the daemon's merge-gate review — they
-serve different roles and should both run:
-
-| Layer | When | Guards against |
-|-------|------|----------------|
-| Phase 5 (`/sge:sge-review`, pre-PR) | Before the draft lands in the merge queue | Wasted daemon dispatch on a doomed PR |
-| Daemon (`/sge:pr-review`, merge-gate) | After the PR is ready | Cross-author review; gate label + auto-merge |
-
-Never suppress Phase 5 on daemon-covered repos. Evidence: on a product repo's #2389,
-Phase 5 caught 2 CI-confirmed blockers before the daemon pod fired, preventing a
-wasted dispatch at full review cost.
-
----
-
-## Per-dispatch model routing (owner decision 2026-09-28)
-
-Each dispatch runs at a model **tier** chosen from the PR itself
-(`services/review-daemon-poc/model_routing.py`). Thresholds and globs are
-owner-approved defaults, overridable per host.
+Each dispatch runs at a model **tier** chosen from the PR (`services/review-daemon-poc/model_routing.py`):
 
 | Tier | Default model | Chosen when |
 |---|---|---|
-| `sonnet` | `claude-sonnet-5` | default, including docs-only changes, Dependabot/Renovate PRs and small diffs |
-| `opus` | `claude-opus-5-5` | any risky path (a deleted file is not a risky-path candidate); diff adding >= 1500 lines (the largest budget bucket — sized by additions, so a large deletion routes to sonnet); changed-file list unavailable (fail closed) |
+| `sonnet` | `claude-sonnet-5-6` | default, including docs-only changes, Dependabot/Renovate PRs and small diffs |
+| `opus` | `claude-opus-5-6` | any risky path (a deleted file is not a risky-path candidate); diff adding >= 1500 lines (the largest budget bucket — sized by additions, so a large deletion routes to sonnet); changed-file list unavailable (fail closed) |
 
-There is **no haiku tier** (sge#2790): a Haiku model id in
-the routing config refuses to start, and a Haiku `ANTHROPIC_MODEL` is ignored
-for review dispatches.
+There is **no haiku tier**: a Haiku model id in the routing config refuses to start, and a Haiku `ANTHROPIC_MODEL` is ignored for review dispatches.
 
-Check order is the precedence: unknown file list → **risky path** → dependency
-bot → docs-only → large diff → sonnet. A risky path always wins
-(a Dependabot PR that edits a workflow routes to opus). Default risky globs:
-`infra/**`, `platform/infra/**`, `.github/workflows/**`, `**/migrations/**`,
-`**/*auth*[/**]`, `**/*security*[/**]`, `**/*secret*[/**]`, `**/*crypto*[/**]`,
-`**/Pulumi*.y[a]ml`, `**/Dockerfile`, `**/Dockerfile.*`, `**/*.Dockerfile`,
-`.githooks/**`, `hooks/**` (case-insensitive; a rename counts both paths).
+Check order is the precedence: unknown file list → **risky path** → dependency bot → docs-only → large diff → sonnet. Default risky globs: `infra/**`, `platform/infra/**`, `.github/workflows/**`, `**/migrations/**`, `**/*auth*[/**]`, `**/*security*[/**]`, `**/*secret*[/**]`, `**/*crypto*[/**]`, `**/Pulumi*.y[a]ml`, `**/Dockerfile`, `**/Dockerfile.*`, `**/*.Dockerfile`, `.githooks/**`, `hooks/**` (case-insensitive; a rename counts both paths).
 
-The changed-file list comes from one paginated `pulls/{n}/files` call per
-**dispatched** PR (after the claim is won), never per polled PR.
+**Configuration precedence:** `ANTHROPIC_MODEL` is a hard override, one model for every dispatch (the displaced tier is still logged) → `REVIEW_DAEMON_MODEL_ROUTING` JSON (`sonnet`/`opus` model ids, `large_diff_lines`, `risky_globs` (replace), `risky_globs_add` (append), `docs_globs`, `bot_authors`) → built-in defaults. An invalid `REVIEW_DAEMON_MODEL_ROUTING` **refuses to start**. The chosen model and tier appear on the `dispatching:` log line, the dispatch log header, and the OTEL attributes `sge.dispatch.model` / `sge.dispatch.model_tier`.
 
-**Precedence of configuration:** `ANTHROPIC_MODEL` (issue #2491) is a hard
-override — one model for every dispatch, routing bypassed (the displaced tier
-is still logged) → `REVIEW_DAEMON_MODEL_ROUTING` JSON (`sonnet`/`opus`
-model ids, `large_diff_lines`, `risky_globs` (replace),
-`risky_globs_add` (append), `docs_globs`, `bot_authors`) → built-in defaults.
-An invalid `REVIEW_DAEMON_MODEL_ROUTING` **refuses to start**, like the #1435
-tool-config check. The chosen model + tier is recorded on the `dispatching:`
-log line, the dispatch log file header, and the OTEL span attributes
-`sge.dispatch.model` / `sge.dispatch.model_tier`.
-
-## Startup skill check and zero-turn dispatches (2026-09-28)
-
-On 2026-09-28 the WSL daemon host had no `sge` plugin installed: every
-dispatch returned `num_turns=0` in ~50 ms, three attempts per PR were burned,
-and PR #4 was quarantined before anyone noticed. Two guards now apply:
+## Startup skill check and zero-turn dispatches
 
 - **At startup** the daemon verifies `/sge:pr-review` is resolvable by the
   Claude Code its SDK spawns (`skill_check.py`): an `sge@*` entry in
@@ -320,20 +158,11 @@ and PR #4 was quarantined before anyone noticed. Two guards now apply:
   the dispatch cwd, whose `installPath` has `skills/pr-review/SKILL.md`, not
   disabled in `enabledPlugins`. Otherwise it **refuses to start** with a FATAL
   line naming the fix.
-- **At runtime** a dispatch whose `ResultMessage` reports `num_turns == 0` is an
-  immediate **INFRA** failure (named cause: skill not found), not an exit-0
-  candidate for artefact verification — no verdict is posted; since the
-  self-healing quarantine (2026-09-29) it is a `transient` failure: backed off,
-  never counted toward quarantine.
+- **At runtime** a dispatch reporting `num_turns == 0` is a `transient` failure (named cause: skill not found): no verdict, backed off, never counted toward quarantine.
 
-## Dispatch run log — `runs.jsonl` (2026-09-28)
+## Dispatch run log — `runs.jsonl`
 
-The daemon appends **one JSON line per completed dispatch** to
-`$PR_WARDEN_RUNS_LOG` (the PR Warden supervisor sets it to
-`$WTP_HOME/review-daemon/logs/runs.jsonl`; ADR-0021 §3.3), falling back to
-`$REVIEW_DAEMON_LOG_DIR/runs.jsonl`, else nothing is written. Readers: the
-supervisor's quarantine sweep and cost/status feed, and an MCP server's `pr_agent_*`
-tools. Field names are a cross-repo contract:
+The daemon appends **one JSON line per completed dispatch** to `$PR_WARDEN_RUNS_LOG`, else `$REVIEW_DAEMON_LOG_DIR/runs.jsonl`, else nothing. Field names are a cross-repo contract:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -353,33 +182,11 @@ tools. Field names are a cross-repo contract:
 | `decision` | object | present when the failure classification drove an action: `{"order": <standing-order id or null>, "action": "transient-retry" \| "quarantine-released"}`. `order` is null for built-in default behaviour. A release is its own record (`kind: quarantine`, `outcome: released`, no `failure_class`) |
 | `failure_class` | string | non-`pass` records only: `transient` (infra/auth/transient — never counts toward quarantine) or `pr` (counts). Readers treat a legacy record without it as `transient` when `num_turns` is 0 or null |
 
-`outcome` is the **dispatch-execution** outcome, matching the supervisor's
-"failed attempt" semantics: `pass` = the review ran and left a verified
-artefact **whatever it concluded** (`verdict` carries approve/request-changes);
-`fail` = no review produced (SDK error, silent no-op, zero-turn run, raised
-dispatch); `timeout` = wall-clock backstop; `quarantined` = the failed dispatch
-that exhausted the attempt budget (always `failure_class: pr`). A request-changes review is therefore
-`outcome: pass` and never walks a PR toward the supervisor's quarantine.
-**Retry-later exits** (GitHub outage, SessionStart-hook-terminate) are not
-completed dispatches and write no line.
+`outcome` is the **dispatch-execution** outcome: `pass` = the review ran and left a verified artefact **whatever it concluded** (a request-changes review is `pass`); `fail` = no review produced (SDK error, silent no-op, zero-turn run, raised dispatch); `timeout` = wall-clock backstop; `quarantined` = the failed dispatch that exhausted the attempt budget (always `failure_class: pr`). **Retry-later exits** (GitHub outage, SessionStart-hook-terminate) write no line.
 
-Each record is one `os.write` of one line (< 4096 bytes, PIPE_BUF) to a file
-opened `O_APPEND`, so concurrent workers never interleave. It never contains PR
-content, prompts, dispatch output or secrets. A write failure is logged and
-never reaches the dispatch path.
+Each record is one `O_APPEND` `os.write` of one line (< 4096 bytes, PIPE_BUF), so concurrent workers never interleave. It never contains PR content, prompts, dispatch output or secrets. A write failure is logged and never reaches the dispatch path.
 
-**Per-cycle status snapshot (`cycle-status.json`, sge#3204).** Each
-**completed poll cycle** atomically replaces one sidecar snapshot file —
-`$PR_WARDEN_CYCLE_STATUS`, else `$REVIEW_DAEMON_LOG_DIR/cycle-status.json`,
-else not written. It is the truthful input for the ops_health status feed
-(tracked privately), which previously accumulated `needs_human` flags forever (32 of
-35 listed PRs were already merged/closed on 2026-10-25) and showed a stale
-`restarted (dead)` state. Deliberately **not** a runs.jsonl record kind:
-runs.jsonl's contract above is "one line per completed dispatch, last line =
-last dispatch" (the supervisor's `pw_compute_last_dispatch` is `tail -n1`),
-and a per-cycle append would make the last line a cycle record almost always.
-runs.jsonl is untouched by this feature. Snapshot fields (`kind` is `cycle`,
-`ts` the write time):
+**Per-cycle status snapshot (`cycle-status.json`).** Each completed poll cycle atomically replaces `$PR_WARDEN_CYCLE_STATUS`, else `$REVIEW_DAEMON_LOG_DIR/cycle-status.json`, else nothing. Status feeds read this, checking `ts` freshness against the poll interval, instead of accumulating per-dispatch `needs_human` flags. It is not a `runs.jsonl` record, whose last line must stay the last dispatch. Fields (`kind` is `cycle`, `ts` the write time):
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -391,39 +198,6 @@ runs.jsonl is untouched by this feature. Snapshot fields (`kind` is `cycle`,
 | `idle_reason` | string or null | why nothing was dispatched (e.g. `idle: 0 eligible, 3 held (needs-human)`), also logged beside the dispatch line; null on a dispatching cycle |
 | `global_pause` | object or null | the active global pause as `{reason, evidence, until}` (sge#3610); null when none. While paused the snapshot's `idle_reason` is `global pause until <until>: <reason> (evidence: ...)` and the held lists are carried over from the last polled snapshot |
 
-A feed that surfaces `needs_human_prs` or `state` should read this snapshot
-(checking `ts` freshness against the poll interval) instead of accumulating
-per-dispatch `needs_human` flags.
+## Org-wide poll and quiet hold logging
 
-## Org-wide poll and quiet hold logging (2026-09-28)
-
-Under App-scope enumeration each cycle runs **one** paginated GraphQL `search`
-(`org:<owner> is:pr is:open archived:false sort:created-asc`) for the whole
-fleet instead of two queries per repo; selection rules (draft, markers, hold,
-fail-at-head, shadow-at-head, stale-claim reclaim, rate-limit floor) are
-unchanged and run on the same node shape, truncated to the per-repo path's 50
-oldest PRs per repo. One line per cycle logs the GraphQL cost and remaining
-budget. Falls back to per-repo queries when `REVIEW_DAEMON_REPO` is set, when
-search reports > 1000 results, or on any search error. The "has a hold label …
-excluded" line is logged when a PR enters the held state and once when it
-leaves — not every cycle (in-memory; a restart re-logs each held PR once).
-
-In multi-org mode (`REVIEW_DAEMON_ORGS`) the org-wide poll runs **per
-allowlisted installation**: one search per installation, over only that
-installation's repos (`org:<its owner>`), made with that installation's own
-token — never one global search across installations. A non-allowlisted owner
-is never searched, and one installation's search failure drops only that
-installation back to per-repo polling.
-
----
-
-## References
-
-- SPEC-103: outage-aware dispatch — retry-later, not failure, during GitHub degradation (issue #1341)
-- SPEC-090: Layer 1 review daemon specification
-- Issue #1247: original stale-claim TTL self-heal
-- Issue #1281: claim-TTL self-heal origin
-- Issue #1312: owner+TTL metadata on pr-reviewing (this feature)
-- Issue #1324: poll interval 300→120 s, per-repo default 2 workers, token model note
-- `services/review-daemon-poc/README.md`: architecture and operational runbook
-- `skills/pr-review/pr-labels.sh`: label state machine implementation
+Under App-scope enumeration each cycle runs **one** paginated GraphQL `search` (`org:<owner> is:pr is:open archived:false sort:created-asc`) per allowlisted installation, over only that installation's repos and with its own token, truncated to the 50 oldest PRs per repo. It falls back to per-repo queries when `REVIEW_DAEMON_REPO` is set, when search reports > 1000 results, or on any search error (for that installation only). One line per cycle logs the GraphQL cost and remaining budget. The "has a hold label … excluded" line is logged when a PR enters the held state and once when it leaves; a restart re-logs each held PR once.

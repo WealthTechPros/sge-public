@@ -28,11 +28,7 @@ Drive a stalled or red pull request to a clean, mergeable state — diagnose CI 
 | Commit fixes | Bash via `git` |
 | Cortex read (start) / write (completion) | `search_nodes` / `create_entities` (sge-memory, if available) |
 
-### Cortex discipline (SPEC-108 §2.4, #1929)
-
-At **start**: `search_nodes` for the target repo — known CI failure patterns, worktree gotchas. At every **terminal path** (fix landed, blocked exit, no-op exit): `create_entities` for any taxonomy-qualifying learning (`pattern` / `convention` / `gotcha`). Fire-and-forget; skip silently if sge-memory is unavailable. Detail: [`../lib/cortex-review-lane.md`](../lib/cortex-review-lane.md).
-
-Drive a pull request's CI to green by reading the actual failures, reproducing them locally, and fixing the root cause. Resolve merge conflicts intelligently, address blocking review comments, and hand a clean, mergeable PR back.
+**Cortex discipline (SPEC-108 §2.4).** At start `search_nodes` the repo (CI failure patterns, worktree gotchas); at every terminal path (fix landed, blocked, no-op) `create_entities` for any `pattern`/`convention`/`gotcha`. Skip silently if unavailable. [`../lib/cortex-review-lane.md`](../lib/cortex-review-lane.md).
 
 ## Usage
 
@@ -43,29 +39,21 @@ Drive a pull request's CI to green by reading the actual failures, reproducing t
 /sge:pr-fix --all-prs              # batch — triage and fix every open red/dirty PR
 ```
 
-`$ARGUMENTS` is the PR number (or branch). If omitted, uses the current branch to find the PR. For a PR in another repo pass `--repo owner/repo` after the number — never `owner/repo#N`: the check-state line below is shell-expanded with the raw arguments before the session starts, `gh pr checks` accepts `<N> --repo owner/repo` but not `owner/repo#N`, and a failing expansion ends the run with zero turns (sge#2709). With `--repo`, resolve + `cd` into that repo's checkout (below) before any `git` work. Arguments must be plain tokens — no backticks, `#` comments or other shell syntax.
+`$ARGUMENTS` is the PR number (or branch); if omitted, use the current branch's PR. For another repo pass `--repo owner/repo` after the number, never `owner/repo#N` (a failing check-state expansion ends the run with zero turns). Arguments must be plain tokens: no backticks, `#` comments or other shell syntax.
 
-> **Target repo — cross-repo / control-session invocation.** These steps act on the repo in the **current working directory**; the check-state snapshot below and every `gh` call resolve there. Resolve the plugin root once (used throughout this skill) via `SGE_ROOT="$(bash ./scripts/resolve-sge-root.sh 2>/dev/null || bash "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-sge-root.sh")" || exit 1`. From a control/orchestrator session (or before `cd`-ing into the PR's worktree), resolve + `cd` via the shared helper — `cd "$("$SGE_ROOT/scripts/with-repo-cwd.sh" resolve owner/repo)" || exit 1` (fail-loud, never falls through to the ambient hub cwd). Because this skill's `git` conflict work is raw `git`, the `cd` (not a bare `export GH_REPO`) is required. The full convention — precedence, hygiene, and the raw-`git`/`MSYS_NO_PATHCONV` pitfalls — lives once in [`gh-repo`](../gh-repo/SKILL.md). Same-repo: leave `GH_REPO` unset; cwd detection is used.
+> **Target repo.** Every step acts on the repo in the **current working directory**. Resolve the plugin root once: `SGE_ROOT="$(bash ./scripts/resolve-sge-root.sh 2>/dev/null || bash "${CLAUDE_PLUGIN_ROOT}/scripts/resolve-sge-root.sh")" || exit 1`. With `--repo`, or from a control/orchestrator session, first `cd "$("$SGE_ROOT/scripts/with-repo-cwd.sh" resolve owner/repo)" || exit 1`; a bare `export GH_REPO` is not enough, because the conflict work is raw `git`. Same-repo: leave `GH_REPO` unset. [`gh-repo`](../gh-repo/SKILL.md).
 
 ### Context (collected at invocation)
 
 - Current check state: !`gh pr checks $ARGUMENTS 2>/dev/null || echo "(no checks — pass a PR number; from another repo set GH_REPO=owner/repo or cd into the target repo)"`
 
----
-
 ## Host routing
 
-Resolve the target repository before using its CI and review commands. Use the GitHub CLI for a GitHub repository. For Azure Repos use the operations documented in the [Azure Repos review guide](../pr-review/references/host-adapter-routing.md). Stop when the host is unknown or the required operation is unavailable.
-
----
+Resolve the target repository's host first. GitHub: use the GitHub CLI. Azure Repos: use the [Azure Repos review guide](../pr-review/references/host-adapter-routing.md). Stop when the host is unknown or the required operation is unavailable.
 
 ## Stack-agnostic by design
 
-This skill does **not** hardcode any build tool, test runner, or commands. Read the repo's `CLAUDE.md` (and `.github/workflows/`) to discover the exact quality suite — type-check, lint, format, unit/integration/contract tests, build — and the exact lint-fix flag the repo uses. Run the same commands CI runs.
-
-The order checks fail in is usually informative: dependency-install / lockfile-sync failures abort every downstream job, so fix those first.
-
----
+Do not hardcode any build tool, test runner or command. Read the repo's `CLAUDE.md` and `.github/workflows/` for the exact quality suite and lint-fix flag, and run the same commands CI runs. Fix dependency-install and lockfile-sync failures first: they abort every downstream job.
 
 ## Global-Blast-Radius Carve-Outs
 
@@ -73,17 +61,15 @@ Full detail: [`references/carve-outs.md`](references/carve-outs.md).
 
 ## Step 0: Triage before you touch anything
 
-Read the PR's CI **and** merge state up front — fixing CI on a PR that can't merge anyway wastes a full CI cycle.
+Read the PR's CI **and** merge state up front:
 
 ```bash
 gh pr view $1 --json statusCheckRollup,mergeable,mergeStateStatus,isDraft,state
 ```
 
-- **Checks still PENDING?** Wait on the condition ([wait-for-condition loop](../loops/SKILL.md#b-wait-for-condition-loop)) before diagnosing — don't guess at a failure that hasn't reported yet.
-- **`mergeable: CONFLICTING` (a "dirty" PR)?** Resolve the conflict *first*, via [AI conflict resolution](#ai-conflict-resolution) below — CI is moot until the branch can merge.
-- **Optional — is `main` itself red?** A quick check of the base branch's CI distinguishes a failure this PR introduced from a pre-existing one. Still fix everything, but annotate in the commit/report which failures pre-date the PR rather than blocking on them.
-
----
+- **Checks still PENDING** → wait on the condition ([wait-for-condition loop](../loops/SKILL.md#b-wait-for-condition-loop)) before diagnosing.
+- **`mergeable: CONFLICTING` (a "dirty" PR)** → resolve the conflict *first*, via [AI conflict resolution](#ai-conflict-resolution).
+- **`main` itself red?** Still fix everything, but say in the commit/report which failures pre-date the PR.
 
 ## Step 0.5: Exclusive lock (opt-in, `--exclusive`)
 
@@ -91,26 +77,24 @@ Full detail: [`references/exclusive-lock.md`](references/exclusive-lock.md).
 
 ## Step 0.6: Claim the fix (`pr-fixing` mutex)
 
-Before touching the branch, claim the fix so a **second** driver (another `/sge:pr-fix`, or a `/sge:pr-monitor` lane that classified this PR CODE FAIL) does not dispatch a duplicate fix agent onto a branch you are about to push to — the racing-fixers hazard of issue #1174.
+Before touching the branch, claim the fix so a second driver does not push to it as well (#1174):
 
 ```bash
 "$SGE_ROOT/skills/pr-review/pr-labels.sh" claim-fix $1 || exit 3
 ```
 
-- **Exit 3** — another run holds a *fresh* `pr-fixing` claim (< `SGE_FIX_CLAIM_TTL_MIN`, default 30 min). **Back off; do not race.** Someone else owns this PR's fix.
-- **Proceeds** — no claim, or a *stale* one (crashed session) you take over. `--force-claim` overrides deliberately.
+- **Exit 3** — another run holds a *fresh* `pr-fixing` claim (< `SGE_FIX_CLAIM_TTL_MIN`, default 30 min). **Back off; do not race.**
+- **Proceeds** — no claim, or a *stale* one you take over. `--force-claim` overrides deliberately.
 
-**Lane manifest (issue #2214, ask 3).** Also post an advisory lane-manifest claim — `source .../pr-review/review-lib.sh; rl_post_lane_manifest $1 fix` — so a reviewer landing on this PR while you are pushing fix commits sees `role: fix` is live and defers, rather than reviewing content mid-rewrite. Fire-and-forget; never blocks the fix.
+**Lane manifest (#2214).** Also run `source .../pr-review/review-lib.sh; rl_post_lane_manifest $1 fix`, so a reviewer sees `role: fix` is live and defers. Fire-and-forget; never blocks the fix.
 
-`pr-fixing` is a self-expiring **lease**, honoured by `/sge:pr-monitor`'s `CLAIM_LABELS_RE` so its lanes skip a PR you are fixing. You **must** release it on exit (see [When to exit](#when-to-exit)) — a crashed session's claim frees itself within the lease window, but an explicit release frees the lane immediately.
-
----
+`pr-fixing` is a self-expiring **lease**, honoured by `/sge:pr-monitor`'s `CLAIM_LABELS_RE`. You **must** release it on exit (see [When to exit](#when-to-exit)).
 
 ## Step 1: Check the PR branch out into an isolated worktree
 
-Do **not** assume the branch exists locally, and never fix it in the shared main checkout. Fetch and check it out in its own worktree — the canonical `../<repo>-worktrees/pr-fix-<pr>` layout (placement, lifecycle, and the "branch already checked out elsewhere" rule are defined once in [`worktrees`](../worktrees/SKILL.md); don't restate them).
+Never fix the branch in the shared main checkout. Use the canonical `../<repo>-worktrees/pr-fix-<pr>` layout ([`worktrees`](../worktrees/SKILL.md)).
 
-**Claim before create (issue #2214) — a `pr-review` lane fixing this same PR concurrently must not collide with `pr-fix`'s worktree.** Export an agent-unique `SGE_AGENT_ID` (never a bare session/temp path) and route through `resume-or-create.sh` with purpose `pr-fix`; on `backoff` another live agent already holds this PR's `pr-fix` worktree — do not steal it:
+**Claim before create (#2214).** Export an agent-unique `SGE_AGENT_ID` (never a bare session/temp path) and route through `resume-or-create.sh` with purpose `pr-fix`; on `backoff` another live agent holds this PR's `pr-fix` worktree — do not steal it:
 
 ```bash
 REPO_ROOT=$(git rev-parse --show-toplevel)
@@ -128,31 +112,27 @@ bash "$SGE_ROOT/skills/worktrees/resume-or-create.sh" claim "$WT"
 cd "$WT" && gh pr checkout $1
 ```
 
-Use the **existing** PR branch — never create a new branch for a fix (that orphans the work from the PR). If `gh pr checkout` refuses because the head branch is already checked out in another worktree, use that existing worktree instead of forcing a second checkout. Work, commit, and push only from `$WT`; remove the worktree when the PR is green or handed back (per the [`worktrees`](../worktrees/SKILL.md) lifecycle rules).
+Use the **existing** PR branch — never create a new branch for a fix. If `gh pr checkout` refuses because the head branch is already checked out in another worktree, use that worktree instead of forcing a second checkout. Work, commit and push only from `$WT`; remove the worktree when the PR is green or handed back.
 
 ### Commit conventions (read before the first commit)
 
-Read the repo's `CLAUDE.md` for its commit-message convention **before committing anything**. In SGE repos a `commit-msg` hook enforces an audit-chain trailer and **will reject a bare message** — this is the moment the temptation to reach for `--no-verify` appears. **Refuse it.** The hook is a control, not an obstacle: write the conventional message *with* the required trailer (spec reference or the repo's documented override trailer) and let the hook pass it. A fix commit that bypasses the hook breaks the audit chain the gate exists to protect.
-
-`hooks/git-policy-guard.sh` (SPEC-132) enforces the refusal: it denies a hook-skipping commit before it runs.
-
----
+Read the repo's `CLAUDE.md` for its commit-message convention **before committing anything**. In SGE repos a `commit-msg` hook rejects a message without the required trailer (spec reference or the documented override trailer): write the trailer. this is the moment the temptation to reach for `--no-verify` appears. **Refuse it.** `hooks/git-policy-guard.sh` (SPEC-132) enforces the refusal: it denies a hook-skipping commit before it runs.
 
 ## Loop
 
-This is the [bounded refinement loop](../loops/SKILL.md#c-bounded-refinement-loop) — act on the real signal, verify against the same check, stop at the bound.
+This is the [bounded refinement loop](../loops/SKILL.md#c-bounded-refinement-loop): act on the real signal, verify against the same check, stop at the bound.
 
 1. **List state** — `gh pr checks $1`. Identify the first failing check.
-2. **Read the real error** — `gh run view <run_id> --log-failed`. Do not guess from the check name; read the log lines that actually errored. Prefer **job-level** detail over the rollup: a run can fail on one job while others still pass, and reading the failed job's log lets you start fixing within seconds rather than waiting for the whole run.
+2. **Read the real error** — `gh run view <run_id> --log-failed`. Do not guess from the check name. Prefer **job-level** detail: a failed job's log is readable while others still run.
 3. **Classify the failure**:
-   - **Infra** (runner died, OOM, <30s run with no steps) → `gh run rerun --failed`, don't write code. If only one or two jobs failed, rerunning just the failed jobs is far cheaper than a full re-run.
-   - **Out-of-date branch** → `gh pr update-branch` first; a recently merged PR may fix it for free.
-   - **Lockfile / dependency sync** → regenerate the lockfile with the repo's package manager, commit it. This is the most common cross-job failure because install runs before everything.
-   - **Config-missing** (a linter/formatter with no config dropping into an interactive prompt) → add the config the tool's own recommended setup would generate.
+   - **Infra** (runner died, OOM, <30s run with no steps) → `gh run rerun --failed`, don't write code.
+   - **Out-of-date branch** → `gh pr update-branch` first.
+   - **Lockfile / dependency sync** → regenerate the lockfile with the repo's package manager, commit it.
+   - **Config-missing** (a linter/formatter dropping into an interactive prompt) → add the config the tool's own recommended setup would generate.
    - **Real code/test failure** → reproduce locally, fix the root cause by the [systematic-debugging](../lib/systematic-debugging.md) steps; three failed fixes on one problem → stop and escalate.
-4. **Reproduce locally** with the repo's own commands — and only the failing area. You don't need to re-run the whole suite to fix one failing test; run the specific check/type-check/test that CI flagged to get the exact error fast.
+4. **Reproduce locally** with the repo's own commands — only the check or test CI flagged, not the whole suite.
 5. **Apply the smallest fix** that addresses the root cause — no shotgun edits.
-6. **Pre-push quality gate** (see below) — run the repo's lint-fix + type-check locally *before* pushing.
+6. **Pre-push quality gate** (below), *before* pushing.
 7. **Commit + push** (honouring the repo's commit convention and hooks), then:
    - **Mark any prior review verdict stale** — fix commits invalidate a `pr-reviewed` label:
 
@@ -160,42 +140,32 @@ This is the [bounded refinement loop](../loops/SKILL.md#c-bounded-refinement-loo
      "$SGE_ROOT/skills/pr-review/pr-labels.sh" stale $1
      ```
 
-     > **Label ownership.** `pr-fix` marks `pr-reviewed` **stale** when fix commits land, but never re-applies it. `pr-reviewed` and auto-merge are owned exclusively by `/sge:pr-review` — only it runs `pr-labels.sh pass` after a clean review with all findings fixed. Never `gh pr edit --add-label pr-reviewed` or `gh pr merge --auto` from this skill.
+     > **Label ownership.** `pr-reviewed` and auto-merge belong to `/sge:pr-review` alone. Never `gh pr edit --add-label pr-reviewed` or `gh pr merge --auto` from this skill.
 
-   - **Wait for CI concretely** ([wait-for-condition loop](../loops/SKILL.md#b-wait-for-condition-loop)): run the **bounded synchronous poll** as ONE tool call — `until ! gh pr checks "$1" | grep -qE 'pending|in_progress'` with a sleep interval and an iteration cap (~60 × 20s), per loops §B. Never background a `--watch`: it does not hold a dispatched subagent's turn open, so the agent gets silently re-woken over and over reporting "still waiting" (#1681). When the poll returns, go back to step 1.
-
----
+   - **Wait for CI** ([wait-for-condition loop](../loops/SKILL.md#b-wait-for-condition-loop)): run the **bounded synchronous poll** as ONE tool call — `until ! gh pr checks "$1" | grep -qE 'pending|in_progress'` with a sleep interval and an iteration cap (~60 × 20s). Never background a `--watch`: it does not hold a dispatched subagent's turn open (#1681). When the poll returns, go back to step 1.
 
 ## Pre-push quality gate
 
-Before every push, run the repo's own auto-fix and static checks locally. A lint or type error caught here costs seconds; the same error caught by CI costs a full red run — often 15–30 minutes — before you even see it.
-
-1. **Auto-fix** — run the repo's lint-fix command (the `--fix`/`--write` variant in its `CLAUDE.md`). This clears formatting, unused-import, and style violations for free.
-2. **Verify clean** — re-run lint with no auto-fix; resolve any remaining errors by hand. **Do not push with known lint errors.**
-3. **Type-check / static analysis** — run the repo's type-check. If it fails, fix it before pushing; don't spend a CI cycle discovering a type error you could see locally.
-4. **Merge base in if behind** — `git fetch origin <base> && git merge --no-edit origin/<base>`, then a plain push. **Never rebase or force-push an open PR's branch** — PR Warden's approval carry (#2743) survives a merge, not a rewrite ([`merge-not-rebase.md`](../lib/merge-not-rebase.md), #2829). Conflicts go through [AI conflict resolution](#ai-conflict-resolution).
-
-Only push once auto-fix is clean and the type-check passes. This trades <1 min of local work for the 30–60 min a trivial-violation CI round-trip would otherwise burn.
-
----
+1. **Auto-fix** — run the repo's lint-fix command (the `--fix`/`--write` variant in its `CLAUDE.md`).
+2. **Verify clean** — re-run lint with no auto-fix; resolve the rest by hand. **Do not push with known lint errors.**
+3. **Type-check / static analysis** — run the repo's type-check and fix any failure before pushing.
+4. **Merge base in if behind** — `git fetch origin <base> && git merge --no-edit origin/<base>`, then a plain push. **Never rebase or force-push an open PR's branch**: PR Warden's approval carry survives a merge, not a rewrite ([`merge-not-rebase.md`](../lib/merge-not-rebase.md)). Conflicts go through [AI conflict resolution](#ai-conflict-resolution).
 
 ## AI conflict resolution
 
-When a merge conflicts — whether from dirty-PR detection (Step 0), the pre-push base merge, or a later mergeability fix — resolve it by **reading both sides and reasoning about intent**. Never `git checkout --ours`/`--theirs` or `merge -X theirs` to make it go away: those silently discard real work.
+Resolve every conflict by **reading both sides and reasoning about intent**. Never `git checkout --ours`/`--theirs` or `merge -X theirs`: those silently discard real work.
 
-1. **Merge, never rebase** (`git fetch origin <base> && git merge --no-edit origin/<base>`) — an open PR's history is never rewritten (#2829).
+1. **Merge, never rebase** (`git fetch origin <base> && git merge --no-edit origin/<base>`).
 2. **List conflicts** — `git diff --name-only --diff-filter=U`.
 3. **For each file, read both sides** and decide:
    - Independent changes → keep both.
    - One side supersedes the other (e.g. base renamed a function this PR calls) → take the new form, preserving this PR's intent.
    - Both modified the same structure → merge the two sets of changes deliberately.
 4. **Remove every conflict marker** (`<<<<<<<`, `=======`, `>>>>>>>`) with the Read/Edit tools, then `git add <file>` and `git merge --continue`.
-5. **Lockfiles are regenerated, not hand-merged** — after resolving the manifest (`package.json`/equivalent) conflict, re-run the repo's install to regenerate the lockfile rather than editing it.
-6. **Push the resolved branch** with a plain `git push` — the merge commit fast-forwards it, so no force is ever needed.
+5. **Regenerate lockfiles, never hand-merge them** — resolve the manifest conflict, then re-run the repo's install.
+6. **Push** with a plain `git push`; no force is ever needed.
 
-If a conflict's correct resolution is genuinely ambiguous (e.g. two divergent schema/migration changes), don't guess — stop and ask, or open a tracking issue and hand it back.
-
----
+If the correct resolution is genuinely ambiguous (e.g. two divergent schema/migration changes), don't guess — stop and ask, or open a tracking issue and hand it back.
 
 ## Resolve blocking review comments
 
@@ -207,22 +177,15 @@ Full detail: [`references/spec-drift-gate.md`](references/spec-drift-gate.md).
 
 ## Follow-up issues (opt-in)
 
-While fixing, you'll often uncover work that shouldn't block *this* PR but mustn't be lost: missing test coverage on new code, a `TODO`/`FIXME` left in the diff, tech debt taken as a deliberate shortcut, or a **pre-existing** bug uncovered in untouched code. Rather than scope-creep the PR, file a tracking issue and reference the PR so the trail survives merge.
+Work that shouldn't block *this* PR but mustn't be lost (missing coverage, a `TODO`/`FIXME` in the diff, deliberate tech debt, a **pre-existing** bug in untouched code) goes in a tracking issue that references the PR, not in the PR's scope.
 
-- Use the repo's issue conventions (labels such as `test`, `tech-debt`, `bug`; title in the repo's commit style).
-- One issue per concern, with enough context (file:line, why it was deferred, rough effort) to pick up later.
-- **Search before filing (#2647)** — file through `"$SGE_ROOT/scripts/issue-write.sh" create-deduped "<title>" "<body>" --search "<key symbol/path>"`, never a bare `gh issue create`: it searches open issues first, returns an exact-title match's number instead of filing (link that one), and prefixes `Possible duplicate of #N` on a near match. The search is title-scoped, so name the key file/symbol in the title. Labels go on after (`gh issue edit --add-label`).
-- Optionally post a short summary comment on the PR listing the follow-ups created.
-
-This keeps the PR's scope honest while ensuring the discoveries are governed, not dropped.
-
----
+- One issue per concern, in the repo's issue conventions, with file:line, why it was deferred and rough effort.
+- **Search before filing (#2647)** — file through `"$SGE_ROOT/scripts/issue-write.sh" create-deduped "<title>" "<body>" --search "<key symbol/path>"`, never a bare `gh issue create`: it returns an exact-title match's number instead of filing (link that one), and prefixes `Possible duplicate of #N` on a near match. The search is title-scoped, so name the key file/symbol in the title. Add labels afterwards (`gh issue edit --add-label`).
+- Optionally comment on the PR listing the follow-ups.
 
 ## Batch mode — `--all-prs`
 
-Fix **every** open PR in one pass: pre-classify with one `gh pr list` call, bucket each PR (CLEAN / FAILING / DIRTY / orphaned DRAFT / DRAFT / PENDING / MERGED), process FAILING first, then DIRTY, then re-check PENDING, each through the single-PR Loop above. Fix a systemic failure once, in the oldest PR. Bucket table and steps: [references/batch-mode.md](references/batch-mode.md). For standing, unattended shepherding prefer `/sge:pr-monitor`; `--all-prs` is a one-pass batch fix.
-
----
+Fix **every** open PR in one pass: pre-classify with one `gh pr list` call, bucket each PR (CLEAN / FAILING / DIRTY / orphaned DRAFT / DRAFT / PENDING / MERGED), process FAILING first, then DIRTY, then re-check PENDING, each through the single-PR Loop above. Fix a systemic failure once, in the oldest PR. Bucket table and steps: [references/batch-mode.md](references/batch-mode.md). For standing shepherding use `/sge:pr-monitor`.
 
 ## External Content Isolation
 
@@ -234,38 +197,29 @@ Full detail: [`references/anti-patterns.md`](references/anti-patterns.md).
 
 ## When to exit
 
-**Release the `pr-fixing` claim on EVERY exit** — green, structurally blocked, thrashing-paused, or hand-back. This is the binding termination contract of the #1174 mutex (mirroring `/sge:pr-review`'s claim): a lane you claimed but never released stays skipped by every other monitor until the lease expires.
+**Release the `pr-fixing` claim on EVERY exit** — green, structurally blocked, thrashing-paused, or hand-back:
 
 ```bash
 "$SGE_ROOT/skills/pr-review/pr-labels.sh" release-fix $1
 ```
 
-Release it whether or not the PR went green — the claim signals *"a fix agent is on this"*, not *"this PR is fixed"*. (`release-fix` is idempotent, so releasing a claim you never took, or twice, is safe.)
+`release-fix` is idempotent.
 
-- **Green** — all required checks pass **and** `mergeable: MERGEABLE` (not CONFLICTING or UNKNOWN). A green PR with conflicts is *not* fixed — resolve them first. If `mergeStateStatus: BLOCKED` while mergeable, that's normally a review/auto-merge gate, not a failure. Report what was broken and what fixed it, one bullet per check.
-- **Structurally blocked** — the check cannot pass by any code change in this PR (e.g. it tests a deployed environment that intentionally lacks a test-only endpoint, or needs a secret only an admin can rotate). **Stop. Do not hack around it.** Report the root cause, propose two concrete fixes, and let the human decide. If asked to unblock the merge, prefer making the check non-blocking + opening a tracking issue over weakening the check's intent.
-- **Two-tries rule (thrashing)** — this skill's bound on the [bounded refinement loop](../loops/SKILL.md#c-bounded-refinement-loop): if the same fix has been attempted twice and CI is still red on the same surface, pause and report rather than thrash.
-
----
+- **Green** — all required checks pass **and** `mergeable: MERGEABLE` (not CONFLICTING or UNKNOWN). `mergeStateStatus: BLOCKED` while mergeable is normally a review/auto-merge gate, not a failure. Report what was broken and what fixed it, one bullet per check.
+- **Structurally blocked** — no code change in this PR can make the check pass (e.g. it needs a secret only an admin can rotate). **Stop. Do not hack around it.** Report the root cause, propose two concrete fixes, and let the human decide. If asked to unblock the merge, prefer making the check non-blocking + a tracking issue over weakening the check's intent.
+- **Two-tries rule (thrashing)** — the same fix attempted twice and CI still red on the same surface → pause and report.
 
 ## Reporting back
 
-- **Fixed:** short summary, one bullet per check that needed work, plus "verified locally: <commands run>". Note any conflicts resolved, follow-up issues filed, and each review thread with its classification and evidence (fixed, declined-with-reason or still-open); never report a thread as done just because it is resolved.
+- **Fixed:** short summary, one bullet per check that needed work, plus "verified locally: <commands run>". Note conflicts resolved, follow-ups filed, and each review thread with its classification and evidence (fixed, declined-with-reason or still-open); never report a thread as done just because it is resolved.
 - **Stuck:** name the check, paste the actual error excerpt, propose two alternative fixes.
 
-**Always end with the machine-readable exit report** — the shared
-[exit report](../exit-report/SKILL.md) shape (one JSON object per run,
-`skill`/`runId`/`outcomes[]`/`stopReason`) that `/sge:pr-monitor` and
-`/sge:team-pipeline` consume to decide the lane's next move. This replaces the
-old bespoke `pr-fix-report` YAML block; do not invent a per-skill shape. For a
-single-PR run there is one outcome; `--all-prs` emits one outcome per PR acted on.
-
-Map pr-fix's terminal state onto the schema:
+**Always end with the machine-readable [exit report](../exit-report/SKILL.md)** that `/sge:pr-monitor` and `/sge:team-pipeline` consume; do not invent a per-skill shape. One outcome per PR acted on.
 
 - `status: green` → outcome `status: "success"`, run `stopReason: "goal-met"`.
-- `status: blocked` → outcome `status: "blocked"`, run `stopReason: "blocked"`; put the blocking condition and the two proposed options in the outcome's `detail`.
-- `status: thrashing` (two-tries rule) → outcome `status: "thrashing"`, run `stopReason: "thrashing"`; `detail` names the surface that would not go green.
-- Per-check root causes and verified-locally commands ride along as extension fields; `carve_out: true` on the outcome for a blast-radius PR whose full suite was verified; filed follow-ups go in top-level `followUps[]`.
+- `status: blocked` → outcome `status: "blocked"`, run `stopReason: "blocked"`; `detail` carries the blocking condition and the two proposed options.
+- `status: thrashing` → outcome `status: "thrashing"`, run `stopReason: "thrashing"`; `detail` names the surface that would not go green.
+- Extension fields: per-check root causes and verified-locally commands; `carve_out: true` for a blast-radius PR whose full suite was verified; filed follow-ups in top-level `followUps[]`.
 
 ````markdown
 ```exit-report
