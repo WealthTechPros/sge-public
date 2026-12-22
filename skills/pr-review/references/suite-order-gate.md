@@ -41,7 +41,8 @@ Scoped by `DIFF_RISK` (issue #688's tier, already computed in Phase 3):
    ```bash
    # Phase 3 already ran: $SUITE_CMD  (resolved from CLAUDE.md / test-scope:)
    # Append the native shuffle flag for this runner and re-run in background:
-   timeout "$SUITE_ORDER_TIMEOUT" bash -c "$SUITE_CMD --sequence.shuffle" > /tmp/suite-order-run.log 2>&1 &
+   SUITE_ORDER_LOG=$(rl_scratch_file "$PR" suite-order)
+   timeout "$SUITE_ORDER_TIMEOUT" bash -c "$SUITE_CMD --sequence.shuffle" > "$SUITE_ORDER_LOG" 2>&1 &
    SUITE_ORDER_PID=$!
    # ... continue Phase 3/4 dispatch; before Phase 5, collect:
    wait "$SUITE_ORDER_PID"; SUITE_ORDER_EXIT=$?
