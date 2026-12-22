@@ -12,6 +12,11 @@ that successful validation; the controller checks current head/base, reviewer
 identity and technical gates before its formal approval and normal admission.
 FAIL still follows the existing failure gate. Do not request provider reviews.
 
+If only the base branch moves forward during the review, finish it: keep the
+reviewed SHA in `base_commit:` and run `pass` as usual. The receipt names the
+reviewed base, and the controller decides whether the pass still counts (SPEC-090,
+#3852). A moved head or a rewritten base branch gets no receipt.
+
 The controller retains its review claim throughout this dispatch. `start-review`
 validates the injected `SGE_REVIEW_DEFER_CLAIM_TOKEN` (comment ID and dispatch
 nonce), the handoff owner, live claim and label, then resets only the local

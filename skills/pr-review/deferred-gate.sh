@@ -19,15 +19,21 @@ sge_defer_claim() {
 }
 
 sge_defer_gate() {
-  local pr="$1" head="$2" base="${SGE_REVIEW_BASE_COMMIT:-}" pair live_head live_base held
+  local pr="$1" head="$2" base="${SGE_REVIEW_BASE_COMMIT:-}" pair live_head base_ref live_base held
   [[ "$head" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]] || {
     echo 'refusing deferred gate: full head/base pins required' >&2; return 1;
   }
   sge_defer_claim || return 1
-  pair=$(gh pr view "$pr" --json headRefOid,baseRefOid --jq '[.headRefOid,.baseRefOid]|@tsv') || return 1
-  IFS=$'\t' read -r live_head live_base <<< "$pair"
-  [[ "$live_head" == "$head" && "$live_base" == "$base" ]] || {
-    echo 'refusing deferred gate: reviewed head/base moved' >&2; return 1;
+  # The base branch's live tip: a PR's stored baseRefOid lags it once the branch moves (#3847).
+  pair=$(gh pr view "$pr" --json headRefOid,baseRefName --jq '[.headRefOid,.baseRefName]|@tsv') || return 1
+  IFS=$'\t' read -r live_head base_ref <<< "$pair"
+  [[ -n "$base_ref" ]] || return 1
+  live_base=$(gh api "repos/$(_claim_repo_full)/git/ref/heads/$base_ref" --jq .object.sha) || return 1
+  # A base that only moved forward keeps its receipt, which names the REVIEWED base:
+  # the controller proves the PR's change is identical before the pass counts (#3852).
+  [[ "$live_head" == "$head" ]] && { [[ "$live_base" == "$base" ]] ||
+    [[ "$(gh api "repos/$(_claim_repo_full)/compare/$base...$live_base" --jq .status)" == ahead ]]; } || {
+    echo 'refusing deferred gate: reviewed head moved or base rewritten' >&2; return 1;
   }
   held=$(hold_status) || return 1
   [[ "$held" != *'hold=true'* ]] || return 1
