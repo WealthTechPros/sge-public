@@ -1,8 +1,8 @@
 ### Controller-deferred gate (independent authority)
 
-When the daemon injects `SGE_REVIEW_DEFER_GATE=1`, perform a fresh **full** review:
+When the daemon injects `SGE_REVIEW_DEFER_GATE=1`, review the **whole** change afresh (`mode: full`), at the depth `review-tier.sh` gives:
 no same-head reassertion, delta, Phase-5 pass-through, inline fixes or mechanical
-approval. Record the exact reviewed base SHA as `base_commit:`. Post the complete
+approval. The one exception is a quick re-review, below. Record the exact reviewed base SHA as `base_commit:`. Post the complete
 structured verdict via `rl_post_verdict` with event **COMMENT**, preserving
 `mode: full` (this is neither shadow nor advisory). Do not formally approve or
 add `pr-reviewed`. After posting and verifying PASS, call `pr-labels.sh pass`
@@ -11,6 +11,14 @@ records a pinned validation receipt, and defers the label transition. Stop after
 that successful validation; the controller checks current head/base, reviewer
 identity and technical gates before its formal approval and normal admission.
 FAIL still follows the existing failure gate. Do not request provider reviews.
+
+**Quick re-review.** Only when the controller also injects a commit in
+`SGE_REVIEW_DELTA_FROM`, check the commits since it and every earlier finding, and
+record `mode: delta`, `delta_from:` (that commit), `prior_findings_open:` and
+`delta_escalation:`. If that is not enough, name why in `delta_escalation:`, record
+`verdict: fail` and stop: the controller then runs a full review. Never record `mode: full` in a quick run, or
+`mode: delta` in any other. The receipt carries the injected commit, so a verdict of
+the other kind is refused.
 
 If only the base branch moves forward during the review, finish it: keep the
 reviewed SHA in `base_commit:` and run `pass` as usual. The receipt names the

@@ -19,9 +19,12 @@ sge_defer_claim() {
 }
 
 sge_defer_gate() {
-  local pr="$1" head="$2" base="${SGE_REVIEW_BASE_COMMIT:-}" pair live_head base_ref live_base held
+  local pr="$1" head="$2" base="${SGE_REVIEW_BASE_COMMIT:-}" from="${SGE_REVIEW_DELTA_FROM:-}" pair live_head base_ref live_base held
   [[ "$head" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[0-9a-f]{40}$ ]] || {
     echo 'refusing deferred gate: full head/base pins required' >&2; return 1;
+  }
+  [[ -z "$from" || "$from" =~ ^[0-9a-f]{40}$ ]] || {
+    echo 'refusing deferred gate: malformed quick re-review start' >&2; return 1;
   }
   sge_defer_claim || return 1
   # The base branch's live tip: a PR's stored baseRefOid lags it once the branch moves (#3847).
@@ -38,6 +41,6 @@ sge_defer_gate() {
   held=$(hold_status) || return 1
   [[ "$held" != *'hold=true'* ]] || return 1
   assert_required_checks_green || return 1
-  gh pr comment "$pr" --body "<!-- sge-independent-gate-validation head=$head base=$base -->" >/dev/null || return 1
+  gh pr comment "$pr" --body "<!-- sge-independent-gate-validation head=$head base=$base${from:+ delta_from=$from} -->" >/dev/null || return 1
   echo "PR #$pr: pass guards validated; gate promotion deferred to controller"
 }
