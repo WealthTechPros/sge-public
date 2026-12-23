@@ -36,7 +36,7 @@ This file is enough for an ordinary review. **Open a reference only when the ste
 
 `$ARGUMENTS` is the PR number; if omitted, resolve from the branch.
 
-Injected `SGE_REVIEW_DEFER_GATE=1` requires the [deferred gate contract](references/deferred-gate.md): full COMMENT review, base pin and no worker promotion.
+Injected `SGE_REVIEW_DEFER_GATE=1` requires the [deferred gate contract](references/deferred-gate.md): full COMMENT review (quick only when it injects `SGE_REVIEW_DELTA_FROM`), base pin and no worker promotion.
 
 ### Review modes (issue #754)
 
