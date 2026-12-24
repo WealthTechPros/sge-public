@@ -82,11 +82,15 @@
 #   pr-labels.sh fail <pr>                    gate failed    (+changes-requested,
 #                                             -pr-reviewing, -pr-reviewed — #2238)
 #   pr-labels.sh held <pr>                    review passed but a `hold` label is
-#                                             present — release pr-reviewing without
-#                                             applying pr-reviewed; the gate stays
-#                                             closed until the hold is removed and a
-#                                             new review cycle promotes normally.
-#                                             Reports "pass, held for human sign-off".
+#                                             present — run every `pass` check, then
+#                                             show pr-reviewed beside the hold. Never
+#                                             arms or merges: the hold blocks both
+#                                             until a human removes it. Refuses (exit 12)
+#                                             while auto-merge is armed on the PR. Adds
+#                                             pr-reviewed only when a required check that
+#                                             reads the hold label is red on this PR; else
+#                                             says why not (exit 0). A failed check
+#                                             releases pr-reviewing only.
 #   pr-labels.sh release-hold <pr> --order <id> --head <sha>
 #                                             remove a `hold` a DELEGATION POLICY lets
 #                                             the review release (hold-release order,
@@ -271,12 +275,16 @@
 #     #699 concurrency guard — the operator observed 3 PRs merged this way. The
 #     claim step is now unskippable in the normal path; --skip-claim-check is the
 #     loud escape hatch for a rare deliberately-unclaimed inline review.
-#   - `pass` refuses (exit 8) while the `hold` label is present (issue #1393):
-#     a hold is a human sign-off requirement — pr-reviewed must never be applied
-#     and auto-merge must never arm while it is set. Fails CLOSED: an unreadable
-#     hold state refuses. The remediation is 'pr-labels.sh held $PR' (review
-#     passed; release pr-reviewing, leave hold and no pr-reviewed) + instruct the
-#     operator; a new review cycle after hold removal promotes via delta fast-path.
+#   - `pass` refuses (exit 8) while `hold`, `do-not-merge`, `needs-human` or
+#     `blocked` is present, in any letter case (issue #1393):
+#     a hold is a human sign-off requirement — auto-merge must never arm while it
+#     is set. Fails CLOSED: an unreadable hold state refuses. The remediation is
+#     'pr-labels.sh held $PR' (review passed; pr-reviewed shown beside the hold,
+#     nothing armed) + instruct the operator.
+#   - `held` refuses (exit 12) while auto-merge is already armed on the PR, or
+#     when that cannot be read: a repo whose required check looks only for
+#     pr-reviewed would let GitHub merge the held PR the moment it is labelled.
+#     It never disarms by itself; the message gives the command.
 #   - when SGE_REVIEW_SHADOW=1 in the environment, `pass` refuses (exit 9,
 #     issue #2653 Bug 3a): the mechanical backstop for PR Warden shadow mode
 #     (#2651), same shape as the exit-4 advisory guard — a shadow dispatch must
@@ -885,6 +893,48 @@ hold_status() {
   _read_label_state '"hold=\(index("hold")!=null)"' hold_status 'hold label' 1393
 }
 
+# all_holds_status -- print "hold=<bool> holds=<csv>": the `hold` label, then every
+# human-hold label on the PR (the .github/scripts/hold-labels.txt set, any letter case).
+all_holds_status() {
+  _read_label_state '"hold=\(index("hold")!=null) holds=\(map(ascii_downcase | select(IN("hold","do-not-merge","needs-human","blocked"))) | join(","))"' \
+    all_holds_status 'hold label' 1393
+}
+
+# auto_merge_state -- "true" (armed), "false", or nothing when it cannot be read.
+auto_merge_state() {
+  gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || true
+}
+
+# hold_blocking_check -- print the name of a REQUIRED check that stops this held PR
+# merging because of its hold; return 1 when none is confirmed. Confirmed means the
+# check is red now, while the hold is on, and its workflow on the base branch names
+# the label outside a comment. A check that reads only pr-reviewed, a green or pending
+# check, one that runs from another repo, and anything unreadable all count as "no".
+hold_blocking_check() {
+  local repo base rows name link run path body
+  repo="${GH_REPO:-$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)}"
+  base=$(gh pr view "$PR" --json baseRefName --jq .baseRefName 2>/dev/null) || base=""
+  [[ -n "$repo" && -n "$base" ]] || return 1
+  # gh exits non-zero while a check is red, which is the case looked for: judge the payload.
+  rows=$(gh pr checks "$PR" --required --json name,bucket,link 2>/dev/null) || true
+  rows=$(jq -r '.[] | select(.bucket == "fail") | [.link // "", .name] | @tsv' <<<"$rows" 2>/dev/null | tr -d '\r') || return 1
+  while IFS=$'\t' read -r link name; do
+    [[ "$link" == *"/$repo/actions/runs/"* ]] || continue
+    run="${link##*/actions/runs/}"; run="${run%%/*}"
+    [[ "$run" =~ ^[0-9]+$ ]] || continue
+    path=$(gh api "repos/$repo/actions/runs/$run" --jq .path 2>/dev/null) || continue
+    path="${path%%@*}"
+    [[ "$path" == .github/workflows/* ]] || continue
+    body=$(gh api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/$path?ref=$base" 2>/dev/null) || continue
+    body=$(grep -vE '^[[:space:]]*#' <<<"$body") || continue
+    if grep -qE "hold-labels\.txt|[\"']hold[\"']" <<<"$body"; then
+      printf '%s' "$name"
+      return 0
+    fi
+  done <<<"$rows"
+  return 1
+}
+
 # changes_requested_status -- print "changes-requested=<bool>" for the
 # changes-requested label (issue #2238). Thin wrapper over the shared
 # REST→GraphQL→fail-loud reader, kept deliberately separate from
@@ -1349,7 +1399,7 @@ _repo_has_dedicated_automerge_bot() {
 # re-fetching. The readers also resolve it themselves, so a command missing
 # here is only slower, never more trusting (#2957).
 case "$CMD" in
-  start-review|claim-fix|release-fix|heartbeat|status|reconcile-orphaned-claim|claim-status|claim-work|release-work|release-review|pass|fail|stale|shadow-pass|sync-check)
+  start-review|claim-fix|release-fix|heartbeat|status|reconcile-orphaned-claim|claim-status|claim-work|release-work|release-review|pass|held|fail|stale|shadow-pass|sync-check)
     _sge_ensure_agent_bot_login ;;
 esac
 
@@ -1567,7 +1617,11 @@ case "$CMD" in
     echo "PR #$PR: review claimed ($STATUS)"
     ;;
 
-  pass)
+  pass|held)
+    # `held` is `pass` for a PR under a human `hold` (2026-12-24): the same checks,
+    # then $REVIEWED beside the hold, so people can see it was reviewed. It never arms or
+    # merges, and adds the label only where a required check is confirmed to read the hold.
+    HELD=false; [[ "$CMD" == "held" ]] && HELD=true
     # Advisory-mode mechanical guard (issue #754): when a dispatcher exports
     # SGE_REVIEW_ADVISORY=1, this run is a review-ONLY dispatch — it may post a
     # verdict comment but must never move the merge-gate labels or arm auto-merge.
@@ -1591,6 +1645,24 @@ case "$CMD" in
     if [[ "${SGE_REVIEW_SHADOW:-}" == "1" ]]; then
       echo "refusing: SGE_REVIEW_SHADOW=1 — shadow-mode dispatch: 'pass' must never apply $REVIEWED or arm auto-merge; use 'shadow-pass' (issue #2651, #2653)" >&2
       exit 9
+    fi
+    if [[ "$HELD" == "true" ]]; then
+      # A held review that fails a check below must not strand its claim.
+      trap '[[ $? -eq 0 ]] || remove_label "$REVIEWING"' EXIT
+      HOLD_STATUS=$(all_holds_status 2>/dev/null) || {
+        echo "refusing: PR #$PR — could not read hold label state (issue #1393)" >&2
+        exit 8
+      }
+      if [[ "$HOLD_STATUS" != *"hold=true"* ]]; then
+        remove_label "$REVIEWING"
+        remove_label "$CHANGES_REQUESTED"
+        if [[ "$HOLD_STATUS" == *" holds=" ]]; then
+          echo "PR #$PR: no '$HOLD' label — claim released; use 'pass' to open the gate"
+        else
+          echo "PR #$PR: no '$HOLD' label, but it carries '${HOLD_STATUS##* holds=}' — claim released; a person must remove that label before the gate can open"
+        fi
+        exit 0
+      fi
     fi
     # Verdict-laundering mechanical backstop (found by adversarial QA audit of
     # #2653 round 2). The env-based guards above only stop THIS invocation's
@@ -1765,7 +1837,9 @@ case "$CMD" in
     shift 2
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --auto-merge) AUTO_MERGE=true; shift ;;
+        --auto-merge)
+          [[ "$HELD" == "false" ]] || { echo "error: --auto-merge is not allowed on a held PR" >&2; exit 2; }
+          AUTO_MERGE=true; shift ;;
         --expect-head)
           [[ $# -ge 2 ]] || { echo "error: --expect-head needs a SHA" >&2; exit 2; }
           EXPECT_HEAD="$2"; shift 2 ;;
@@ -1821,27 +1895,27 @@ case "$CMD" in
     # requirement applied either explicitly (prose "HOLD:" in the PR body parsed
     # at review start) or automatically by /sge:pr-review when a security
     # specialist returns a MAJOR finding. The gate CANNOT open while hold is
-    # present — pr-reviewed must not be applied and auto-merge must not be armed.
+    # present — `pass` must not apply pr-reviewed and auto-merge must not be armed.
     # This is the mechanical backstop that prose-in-the-body cannot provide
     # (incident: co#2393 — hold prose only, label bot merged it). Fails CLOSED:
     # an unreadable hold state refuses rather than promoting blind. The hold is
     # released by the operator removing the label; the next review cycle then
     # promotes normally via the delta fast-path.
     # Callers that produce the `held` verdict should call 'pr-labels.sh held'
-    # (not 'pass') so they release pr-reviewing without promoting; this guard
+    # (not 'pass'), which shows pr-reviewed beside the hold and never arms; this guard
     # also defends against any path that calls 'pass' directly while hold is set.
     # Distinct exit 8.
-    HOLD_STATUS=$(hold_status 2>/dev/null) || {
+    HOLD_STATUS=$(all_holds_status 2>/dev/null) || {
       echo "refusing: PR #$PR — could not read hold label state; human-hold gate fails closed (issue #1393)" >&2
       echo "Fix gh access (auth, rate limit, network) and retry." >&2
-      echo "To release the pr-reviewing claim without promoting, run: pr-labels.sh held $PR" >&2
+      echo "To give up the pr-reviewing claim without a result, run: pr-labels.sh release-review $PR" >&2
       exit 8
     }
-    if [[ "$HOLD_STATUS" == *"hold=true"* ]]; then
-      echo "refusing: PR #$PR carries the '$HOLD' label — the gate cannot open while a human sign-off is pending (issue #1393)" >&2
-      echo "The review verdict has been posted. Remove the '$HOLD' label once sign-off is obtained; the next" >&2
-      echo "review cycle will detect the clean prior verdict at the same head and promote normally." >&2
-      echo "To release the pr-reviewing claim without promoting, run: pr-labels.sh held $PR" >&2
+    # Only an empty list opens the gate, so output of any other shape refuses too.
+    if [[ "$HELD" == "false" && "$HOLD_STATUS" != *" holds=" ]]; then
+      echo "refusing: PR #$PR carries the '${HOLD_STATUS##* holds=}' label — the gate cannot open while a human sign-off is pending (issue #1393)" >&2
+      [[ "$HOLD_STATUS" != *"hold=true"* ]] || echo "To show it as reviewed while the hold stands, run: pr-labels.sh held $PR." >&2
+      echo "A person removes the label once sign-off is obtained." >&2
       exit 8
     fi
     # Thread resolution gate (issue #652 / ppp#9923):
@@ -2081,17 +2155,50 @@ case "$CMD" in
     # a hold applied inside that window would otherwise be missed. One cheap
     # re-read here shrinks the TOCTOU window to a single API round-trip. Same
     # fail-closed semantics as the first check.
-    HOLD_STATUS=$(hold_status 2>/dev/null) || {
+    HOLD_STATUS=$(all_holds_status 2>/dev/null) || {
       echo "refusing: PR #$PR — could not re-verify hold label state before the label swap; human-hold gate fails closed (issue #1393)" >&2
-      echo "To release the pr-reviewing claim without promoting, run: pr-labels.sh held $PR" >&2
+      echo "To give up the pr-reviewing claim without a result, run: pr-labels.sh release-review $PR" >&2
       exit 8
     }
-    if [[ "$HOLD_STATUS" == *"hold=true"* ]]; then
-      echo "refusing: PR #$PR — the '$HOLD' label appeared during pass; the gate cannot open (issue #1393)" >&2
-      echo "To release the pr-reviewing claim without promoting, run: pr-labels.sh held $PR" >&2
+    if [[ "$HELD" == "true" && "$HOLD_STATUS" != *"hold=true"* ]]; then
+      echo "refusing: PR #$PR — the '$HOLD' label was removed while 'held' ran, so nothing was labelled and the claim is released" >&2
+      echo "To open the gate, run 'pr-labels.sh start-review $PR' and then 'pass'." >&2
       exit 8
     fi
+    if [[ "$HELD" == "false" && "$HOLD_STATUS" != *" holds=" ]]; then
+      echo "refusing: PR #$PR — the '${HOLD_STATUS##* holds=}' label appeared during pass; the gate cannot open (issue #1393)" >&2
+      [[ "$HOLD_STATUS" != *"hold=true"* ]] || echo "To show it as reviewed while the hold stands, run: pr-labels.sh held $PR" >&2
+      exit 8
+    fi
+    if [[ "$HELD" == "true" ]]; then
+      if ! HOLD_CHECK=$(hold_blocking_check); then
+        remove_label "$REVIEWING"
+        remove_label "$CHANGES_REQUESTED"
+        remove_label "$EXCLUDED_REVIEWER"
+        echo "PR #$PR: review passed — held for human sign-off, but $REVIEWED is not shown"
+        echo "No required check here is confirmed to stop a merge while '$HOLD' is on, so the label could let the held PR merge. To show it, make a check that reads the hold label required on the base branch."
+        exit 0
+      fi
+      # $REVIEWED may be all that an armed merge is waiting for, so read it last.
+      ARMED=$(auto_merge_state)
+      if [[ "$ARMED" != "false" ]]; then
+        if [[ "$ARMED" == "true" ]]; then
+          echo "refusing: PR #$PR is on '$HOLD' but auto-merge is still armed, so adding $REVIEWED could let GitHub merge it" >&2
+        else
+          echo "refusing: PR #$PR — could not read whether auto-merge is armed, and adding $REVIEWED to an armed PR could merge it" >&2
+        fi
+        echo "Nothing was labelled and the claim is released. Turn auto-merge off (gh pr merge $PR --disable-auto), then review again." >&2
+        exit 12
+      fi
+    fi
     add_label "$REVIEWED"           # open the gate first…
+    # Armed between that read and the label: take the label off again.
+    if [[ "$HELD" == "true" && "$(auto_merge_state)" != "false" ]]; then
+      remove_label "$REVIEWED"
+      echo "refusing: PR #$PR is on '$HOLD' and auto-merge was armed (or became unreadable) while it was being labelled, so $REVIEWED was taken off again" >&2
+      echo "The claim is released. Turn auto-merge off (gh pr merge $PR --disable-auto), then review again." >&2
+      exit 12
+    fi
     remove_label "$REVIEWING"       # …then drop the amber label
     remove_label "$CHANGES_REQUESTED" # mutually exclusive with pr-reviewed (#2238)
     # Clear any prior excluded-reviewer state (issue #2293).
@@ -2113,6 +2220,11 @@ case "$CMD" in
     CRS="$(changes_requested_status 2>/dev/null)" || CRS=""
     if [[ "$CRS" == *"changes-requested=true"* ]]; then
       echo "warning: PR #$PR — '$CHANGES_REQUESTED' label did not clear after pass (#2238); remove it manually" >&2
+    fi
+    if [[ "$HELD" == "true" ]]; then
+      echo "PR #$PR: review passed — held for human sign-off ($HOLD_STATUS, $STATUS)"
+      echo "Required check '$HOLD_CHECK' blocks the merge until a person removes '$HOLD'."
+      exit 0
     fi
     echo "PR #$PR: gate passed ($STATUS)"
     if [[ "$AUTO_MERGE" == "true" ]]; then
@@ -2186,22 +2298,6 @@ case "$CMD" in
     fi
     STATUS="$(label_status)" || STATUS="(label_status unavailable)"
     echo "PR #$PR: gate closed — findings on the PR carry the state ($STATUS)"
-    ;;
-
-  held)
-    # Human-hold termination path (issue #1393): the review ran cleanly but a
-    # `hold` label is present, so the gate cannot open yet. Release pr-reviewing
-    # (so the concurrency guard does not block future cycles) without applying
-    # pr-reviewed (so auto-merge never arms). The hold label itself is untouched
-    # — only the human operator can remove it.
-    # When hold is removed, the next cycle's /sge:pr-review dispatch finds a
-    # clean prior sge-verdict at the current head and promotes via delta fast-path.
-    remove_label "$REVIEWING"       # release the claim so future cycles can run
-    remove_label "$CHANGES_REQUESTED" # review PASSED — must not still read as failed (#2238)
-    # $REVIEWED is intentionally NOT applied while hold is present.
-    HOLD_ST="$(hold_status 2>/dev/null)" || HOLD_ST="(hold_status unavailable)"
-    echo "PR #$PR: review passed — held for human sign-off ($HOLD_ST)"
-    echo "Remove the '$HOLD' label once sign-off is obtained; the next review cycle will promote normally."
     ;;
 
   shadow-pass)

@@ -90,7 +90,7 @@ ACTIVE_LANE=$(rl_lane_manifest_active "$PR" review)
 1. **`state` is `MERGED` or `CLOSED`** → stop (`rl_idempotency_check`).
 2. **`pr-reviewed` present AND `sge-verdict` `commit:` == `headRefOid`** → stop (`rl_idempotency_check`).
 3. **`pr-reviewing` present** → likely in flight; `start-review` refuses a claim younger than `SGE_REVIEW_CLAIM_TTL_MIN` (30 min) with exit 3. On exit 3, back off and report; do not bypass the script with raw label edits. Older claims are taken over (`--force-claim` forces it).
-4. **Holds** — **run it here**: [`hold-handling.md`](references/hold-handling.md). `isDraft` → skip; the reviewer NEVER runs `gh pr ready` (#1291). A `hold`/`do-not-merge`/`needs-human`/`blocked` label or sign-off-pending marker → advisory. A `HOLD:` body marker → `apply-hold`. Fail-closed: only `ok` graduates.
+4. **Holds** — **run it here**: [`hold-handling.md`](references/hold-handling.md). `isDraft` → skip; the reviewer NEVER runs `gh pr ready` (#1291). `hold` alone → normal review ending in `held` or `fail`. A `do-not-merge`/`needs-human`/`blocked` label or sign-off-pending marker → advisory. A `HOLD:` body marker → `apply-hold`. Fail-closed.
 
 **Pick the mode before claiming the gate:** same head as the last verdict → re-assert it · new commits → **delta** (light depth unless they add a full-tier path; earlier findings stay in force) · Phase 5 **pass-through** · else full. A prior verdict or `sge-phase5-verdict` marker exists → **run it here**: [`mode-selection.md`](references/mode-selection.md). `T0`/`T1` cap: [`tier-scaling.md`](references/tier-scaling.md).
 
@@ -272,29 +272,30 @@ Run before any promote; `pr-labels.sh pass` refuses while any thread (incl. bot-
 if [ "${VERDICT_POST_STATUS:-0}" = 0 ]; then
   rl_verify_verdict_posted "$PR" "$REVIEW_ID" >/dev/null || { echo "PR #$PR: FAIL — verdict not verified on re-fetch (#2292)." >&2; exit 1; }
 fi
-# advisory (incl. a Stage 0 human hold, #1291) → verdict already posted as a comment; no label transition.
+# advisory (#1291) → verdict already posted as a comment; no label transition.
 [ "$REVIEW_MODE" = "advisory" ] && { echo "advisory: gate labels untouched (issue #754)"; exit 0; }
-# Hold (#1393): `held`, not `pass` (exit 8). HOLD_RELEASE_ORDER + clean: `release-hold` first (delegation-policy.md).
+# HOLD_RELEASE_ORDER + clean: `release-hold` first (delegation-policy.md).
 PL="$SGE_ROOT/skills/pr-review/pr-labels.sh"  #: pr-labels.sh held / pr-labels.sh pass $PR $AUTOMERGE_FLAG
-HOLD_ST=$("$PL" status "$PR" 2>/dev/null) || HOLD_ST=""
-if [[ "$HOLD_ST" == *"hold=true"* ]]; then
-  "$PL" held "$PR"
-  echo "PR #$PR: PASS — held for human sign-off. Remove the 'hold' label once obtained."
-  exit 0
-fi
-# Pass (no Blockers), NON-DRAFT -> promote (shadow: shadow-pass). Else fail:
+# Pass (no Blockers), NON-DRAFT -> promote (shadow: shadow-pass; `hold`: held, #1393). Else fail:
 # #2656: mode env INLINE per call, re-derived here; inherited env kept.
 case "$REVIEW_MODE $ARGUMENTS " in advisory*|*" --advisory "*) REVIEW_MODE=advisory ;; shadow*|*" --shadow "*) REVIEW_MODE=shadow ;; esac
 [ "${SGE_REVIEW_DEFER_GATE:-}" = 1 ] && REVIEW_MODE="no-fix"
 ADV=${SGE_REVIEW_ADVISORY:-}; SHD=${SGE_REVIEW_SHADOW:-}; case "$REVIEW_MODE" in advisory) ADV=1 ;; shadow) SHD=1 ;; esac
+if [ "$REVIEW_RESULT" = fail ]; then   # set pass|fail in THIS call
+  SGE_REVIEW_ADVISORY=$ADV "$PL" fail $PR --expect-head "$REVIEWED_HEAD"
+  exit
+fi
+[ "$REVIEW_RESULT" = pass ] || { echo "set REVIEW_RESULT" >&2; exit 2; }
+HOLD_ST=$("$PL" status "$PR" 2>/dev/null) || HOLD_ST=""
 if [ "$REVIEW_MODE" = "shadow" ]; then
   SGE_REVIEW_SHADOW=1 "$PL" shadow-pass "$PR"
+elif [[ "$HOLD_ST" == *"hold=true"* ]]; then
+  SGE_REVIEW_ADVISORY=$ADV SGE_REVIEW_SHADOW=$SHD "$PL" held $PR --expect-head "$REVIEWED_HEAD"
 else
   AUTOMERGE_FLAG="--auto-merge"; [ "$REVIEW_MODE" = "no-automerge" ] && AUTOMERGE_FLAG=""
   [ "${SGE_REVIEW_DEFER_GATE:-}" = 1 ] && AUTOMERGE_FLAG=""
   SGE_REVIEW_ADVISORY=$ADV SGE_REVIEW_SHADOW=$SHD "$PL" pass $PR $AUTOMERGE_FLAG --expect-head "$REVIEWED_HEAD"
 fi
-SGE_REVIEW_ADVISORY=$ADV "$PL" fail $PR --expect-head "$REVIEWED_HEAD"
 ```
 
 `pass` also refuses drafts, honours branch protection and checks that the head has converged.

@@ -2594,6 +2594,24 @@ rl_post_verdict_comment() {
   return 1
 }
 
+# rl_auto_merge_off <pr> -- 0 only when the PR's auto-merge is read as off. Armed or
+# unreadable is 1: a held PR in that state is not approved, labelled or pushed to.
+rl_auto_merge_off() {
+  local off
+  off=$(rl_gh pr view "$1" --json autoMergeRequest --jq '.autoMergeRequest == null' 2>/dev/null | tr -d '[:space:]') || off=""
+  [ "$off" = "true" ]
+}
+
+# rl__own_verdict <pr> <POST response> -- 0 unless the review was posted by someone
+# proven to be other than the PR author (an unreadable login counts as the author's own).
+rl__own_verdict() {
+  local poster author
+  poster=$(printf '%s' "$2" | jq -r '.user.login // empty | ascii_downcase' 2>/dev/null)
+  author=$(rl_gh pr view "$1" --json author --jq .author.login 2>/dev/null | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+  [[ "$author" == app/* ]] && author="${author#app/}[bot]"
+  [ -z "$poster" ] || [ -z "$author" ] || [ "$poster" = "$author" ]
+}
+
 # rl_post_verdict <pr> <event> [body] -- post the review verdict.
 #   event: APPROVE | REQUEST_CHANGES | COMMENT
 #   body:  positional arg, or read from stdin when omitted.
@@ -2671,6 +2689,22 @@ rl_post_verdict() {
       return 7
     fi
   fi
+  # Hold guard: an approval can be the last thing an armed auto-merge waits for, so a
+  # PR on hold (or whose labels cannot be read) gets its verdict as a COMMENT, and none
+  # at all while auto-merge is armed or unreadable. Azure Repos votes elsewhere.
+  if [ "$event" = "APPROVE" ] && [ "$(sge_pr_host)" != azdo ]; then
+    local holds held_pass=""
+    holds=$(rl_gh pr view "$pr" --json labels --jq '"holds=" + ([.labels[].name | ascii_downcase | select(IN("hold", "do-not-merge", "needs-human", "blocked"))] | join(","))' 2>/dev/null | tr -d '[:space:]') || holds=""
+    if [ "$holds" != "holds=" ]; then
+      if ! rl_auto_merge_off "$pr"; then
+        echo "rl_post_verdict: REFUSING to post a passing verdict on PR #${pr} -- it is on hold (${holds#holds=}) and auto-merge is armed or unreadable. A person must turn auto-merge off first." >&2
+        return 7
+      fi
+      echo "rl_post_verdict: PR #${pr} is on hold (${holds#holds=}) or its labels are unreadable -- posting as COMMENT, not APPROVE" >&2
+      event=COMMENT
+      held_pass=1
+    fi
+  fi
   # Pre-post draft-vs-PR guard (issue #1667). The load-bearing fix: BEFORE any
   # network write, prove the body being posted belongs to THIS PR, so a stale or
   # foreign draft (e.g. a concurrent lane's `review.md` that overwrote ours)
@@ -2732,6 +2766,8 @@ rl_post_verdict() {
         echo "rl_post_verdict: posted ${event} review on PR #${pr} as the wtp-sge App -- real approval, builder != reviewer (issue #862)" >&2
         if [[ "$rid" =~ ^[0-9]+$ ]]; then
           printf '%s\n' "$rid"
+          # A comment on one's own PR is accepted where an approval is refused (#2261).
+          [ -n "${held_pass:-}" ] && rl__own_verdict "$pr" "$resp" && return 3
           return 0
         fi
         echo "rl_post_verdict: App POST succeeded but returned no numeric review id -- cannot be self-verified (issue #2292)" >&2
@@ -2757,6 +2793,7 @@ rl_post_verdict() {
     echo "rl_post_verdict: posted ${event} review on PR #${pr} via PAT/bot identity" >&2
     if [[ "$rid" =~ ^[0-9]+$ ]]; then
       printf '%s\n' "$rid"
+      [ -n "${held_pass:-}" ] && rl__own_verdict "$pr" "$resp" && return 3
       return 0
     fi
     echo "rl_post_verdict: PAT POST succeeded but returned no numeric review id -- cannot be self-verified (issue #2292)" >&2

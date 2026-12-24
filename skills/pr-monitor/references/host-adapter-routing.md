@@ -4,4 +4,4 @@ Identify the host from the target checkout before reading PRs. Source `$SGE_ROOT
 
 On GitHub, use `pr_ready_for_merge` from the monitor to apply the repository's configured review gate. For a failed workflow, rerun its failed jobs.
 
-On Azure Repos, source `$SGE_ROOT/skills/lib/host-pr-mutate.sh`. The `fpr_merge_ready` check requires a linked work item, a trusted approval for the current commit, and passing build policy. Where the review lane authorizes completion, `fpr_merge` requests a squash merge pinned to that commit. `fpr_add_label` and `fpr_remove_label` operate on PR tags. Failed-job reruns are unavailable through this adapter.
+On Azure Repos, source `$SGE_ROOT/skills/lib/host-pr-mutate.sh`. The `fpr_merge_ready` check requires a linked work item, a trusted approval for the current commit, no hold tag, and passing build policy. Where the review lane authorizes completion, `fpr_merge` requests a squash merge pinned to that commit. `fpr_add_label` and `fpr_remove_label` operate on PR tags. Failed-job reruns are unavailable through this adapter.

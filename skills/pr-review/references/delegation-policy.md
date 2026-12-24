@@ -80,11 +80,12 @@ A sign-off-pending comment from a human still wins: `rl_hold_check` runs its com
 reporting `hold:hold`.
 
 Every check fails closed: an unreadable input yields nothing. When the order id is printed, the
-review runs **non-advisory** with `HOLD_RELEASE_ORDER=<id>`. Otherwise it is advisory, exactly as before.
+review runs **non-advisory** with `HOLD_RELEASE_ORDER=<id>`. Otherwise the hold stays, and the review ends in `held` or `fail`.
 
 **3. At the gate (Phase 6).** If `HOLD_RELEASE_ORDER` is set and the verdict has **0 blockers and 0
 majors**, run `"$PL" release-hold "$PR" --order "$HOLD_RELEASE_ORDER" --head "$HEAD"` and then the normal
-`pass`. Post the verdict **before** calling it. `release-hold` re-derives eligibility itself: it
+`pass`. Post the verdict **before** calling it (it goes out as a `COMMENT` while `hold` is on; where the
+repo needs an approval, post it again as `APPROVE` between the two). `release-hold` re-derives eligibility itself: it
 refuses with exit 9 unless the result is exactly `--order`, when no policy is set, when `--head`
 (required, full SHA) is not the PR's live head, or when the review identity's **latest**
 `sge-verdict` for that exact head is not clean (`verdict: pass`, `recommendation: APPROVE`,
@@ -96,7 +97,7 @@ and posts one comment:
 "hold released under standing order <id> (self-fixed security MAJOR, independent clean re-review
 at <sha>)".
 
-With any blocker or major, keep the hold and take the normal `held` / advisory path. If this
+With any blocker or major, keep the hold and take the normal `fail` / `held` path. If this
 review also fixes a new security MAJOR, apply a fresh marker.
 
 Record `applied_order: <id>` in the verdict block, or `applied_order: none` when no order was
