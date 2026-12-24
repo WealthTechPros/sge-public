@@ -35,10 +35,9 @@ where that is not guaranteed.
 
 This composes with `/sge:pr-review`'s own Stage 0 hold gate
 ([`hold-handling.md`](../../pr-review/references/hold-handling.md)), which treats a live `hold` label as
-**authoritative** and forces advisory mode (`REVIEW_MODE=advisory`) regardless of dispatch flags or
-prompt — "even a clean APPROVE must not graduate under a hold." So a review dispatched while `hold` is
-still present is automatically comment-only, with no label transition, independent of what the dispatch
-prompt says. Phase 7.1 removing `hold` right before dispatch is what opts a self-drive PR **into** a
+**authoritative** regardless of dispatch flags or prompt. A review dispatched while `hold` is still
+present ends in `held` (`pr-reviewed` beside `hold`) or `fail`, and can never merge or arm auto-merge,
+whatever the dispatch prompt says. Phase 7.1 removing `hold` right before dispatch is what opts a self-drive PR **into** a
 graduating review — not a workaround for the absence of enforcement, a deliberate handoff to it.
 
 ## What NOT to do

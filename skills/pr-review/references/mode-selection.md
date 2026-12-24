@@ -72,7 +72,7 @@ Default = merge-gate owner. Four flags narrow it:
 
 ### Prose is not a control (sge#2508)
 
-Telling a dispatched agent "don't apply `pr-reviewed`" or "don't merge" does not stop this skill's pass path. **If a dispatch must not label or merge, pass `--advisory`**, or leave `hold` on the PR: Stage 0 then forces advisory ([`hold-handling.md`](hold-handling.md), [`hold-first.md`](../../sge-implement/references/hold-first.md)).
+Telling a dispatched agent "don't apply `pr-reviewed`" or "don't merge" does not stop this skill's pass path. **If a dispatch must not label or merge, pass `--advisory`**. If only the merge matters, leave `hold` on the PR: the review then shows its result as a label, but nothing can merge ([`hold-handling.md`](hold-handling.md), [`hold-first.md`](../../sge-implement/references/hold-first.md)).
 
 ## Invocation notes
 

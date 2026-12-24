@@ -76,7 +76,7 @@ case $? in
 esac
 ```
 
-4. **Not held for human sign-off (issue #1393).** A `hold` label = awaiting human sign-off. **Skip** and report `HELD`. When the operator removes `hold`, the next cycle dispatches `/sge:pr-review`, which promotes a clean prior verdict via the delta fast-path.
+4. **Not held for human sign-off (issue #1393).** A `hold` label = awaiting human sign-off. **Skip** and report `HELD`. `pr-reviewed` beside it means the review passed, not that it may merge. When the operator removes `hold`, a PR with `pr-reviewed` for its current commit goes to the merge gates below; any other gets `/sge:pr-review`.
 
 ```bash
 # In the eligibility check, after the claim-label check:
@@ -117,10 +117,10 @@ Auto-merge is enabled **only when all three gates pass**. CI-green alone is not 
 | Gate | Check | Action if missing |
 |---|---|---|
 | **1. Issue linked** | PR body carries a closing keyword for the issue it implements (`closes`/`fixes`/`resolves #N`) | add the keyword (repo's issue-linking flow — see *Ensure issue-closing linkage*) |
-| **2. Reviewed** | the repo's merge-gate label is present (resolved from `CLAUDE.md` — commonly `pr-reviewed`) | run `/sge:pr-review` — it owns the label state machine; the monitor never applies the label itself |
+| **2. Reviewed, not held** | the repo's merge-gate label is present (resolved from `CLAUDE.md` — commonly `pr-reviewed`) and no `hold`, `do-not-merge`, `needs-human` or `blocked` label is, and its passing verdict is for the current commit | run `/sge:pr-review` — it owns the label state machine; the monitor never applies the label itself. Held → skip |
 | **3. CI green** | no required check is `FAILURE` or `TIMED_OUT` | `gh run rerun --failed` (infra) or `/sge:pr-fix` (code) |
 
-`pr_ready_for_merge <pr>` echoes `READY` (exit 0) when all pass, or the first failing gate as `GATE_FAIL:not_linked` / `GATE_FAIL:not_reviewed` / `GATE_FAIL:ci_failing` (exit 1). `$MERGE_GATE_LABEL` comes from the repo's `CLAUDE.md` at startup (fallback: `pr-reviewed`).
+`pr_ready_for_merge <pr>` echoes `READY` (exit 0) when all pass, or the first failing gate as `GATE_FAIL:not_linked` / `GATE_FAIL:held` / `GATE_FAIL:not_reviewed` / `GATE_FAIL:ci_failing` / `GATE_FAIL:review_not_current` (exit 1). `$MERGE_GATE_LABEL` comes from the repo's `CLAUDE.md` at startup (fallback: `pr-reviewed`).
 
 **Order matters.** Fix CI, link the issue, then review. Greening CI via `/sge:pr-fix` does **not** satisfy Gate 2.
 
@@ -129,7 +129,7 @@ Auto-merge is enabled **only when all three gates pass**. CI-green alone is not 
 `gh pr merge --squash --auto` is **irreversible by label removal**: **`--auto` survives label removal**, so removing `pr-reviewed` does NOT disarm it.
 
 - **Settle** — `automerge_settle_ok "$pr"` gates the READY arm on `merge_gate_label_age_seconds` ≥ `AUTOMERGE_SETTLE_SECONDS` (300); fail-closed. Parse times and `now` with **`date -u`**: without `-u`, a UTC timestamp reads as local time and defeats the guard.
-- **Disarm pass** — each cycle, `disarm_stale_automerge` runs `gh pr merge <n> --disable-auto` on every PR armed (`autoMergeRequest != null`) but no longer carrying the gate label. [`failure-and-merge-safety.md`](references/failure-and-merge-safety.md)
+- **Disarm pass** — each cycle, `disarm_stale_automerge` runs `gh pr merge <n> --disable-auto` on every PR armed (`autoMergeRequest != null`) but on hold or no longer carrying the gate label. [`failure-and-merge-safety.md`](references/failure-and-merge-safety.md)
 
 ## Startup
 

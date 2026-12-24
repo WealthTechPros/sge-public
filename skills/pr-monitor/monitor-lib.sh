@@ -532,6 +532,10 @@ pr_ready_for_merge() {
 
   # Gate 2 â€” merge-gate label present
   labels=$(sge_gh_pr view "$pr" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null)
+  # A held PR that passed review carries the gate label too, so check the hold first.
+  if grep -qiE '(^|,)(hold|do-not-merge|needs-human|blocked)(,|$)' <<<"$labels"; then
+    echo "GATE_FAIL:held"; return 1
+  fi
   if ! grep -q "$MERGE_GATE_LABEL" <<<"$labels"; then
     echo "GATE_FAIL:not_reviewed"; return 1
   fi
@@ -548,6 +552,12 @@ pr_ready_for_merge() {
   [[ "$failing" =~ ^[0-9]+$ ]] || failing=1
   if [[ "$failing" -gt 0 ]]; then
     echo "GATE_FAIL:ci_failing"; return 1
+  fi
+
+  # Gate 2, last part: the review must be of the commit that would merge. Same rule as
+  # sge-auto-merge.yml; a missing script or an unreadable verdict is not READY.
+  if ! bash "$(dirname "$(_monitor_pr_labels)")/gate-labels.sh" current "$pr" "$MERGE_GATE_LABEL" >/dev/null 2>&1; then
+    echo "GATE_FAIL:review_not_current"; return 1
   fi
 
   echo "READY"; return 0
@@ -851,11 +861,16 @@ automerge_settle_ok() { # $1=pr
 # the merge-gate label â€” the disarm worklist (issue #1668, Defect 1). One
 # `gh pr list` call; the caller runs `gh pr merge <n> --disable-auto` per row.
 # This is the compensating reversal that makes arming safe at all.
+# Also listed: an armed PR on a human hold, gate label or not. `pr-labels.sh held`
+# shows pr-reviewed beside the hold, so the label alone no longer means "may merge".
 armed_without_gate_label() { # [$1=label]
   local label="${1:-$MERGE_GATE_LABEL}"
   sge_gh_pr list --state open --json number,labels,autoMergeRequest \
     --jq ".[] | select(.autoMergeRequest != null)
-          | select([.labels[].name] | index(\"$label\") | not) | .number" 2>/dev/null
+          | [.labels[].name] as \$names
+          | select((\$names | index(\"$label\") | not)
+              or any(\$names[]; ascii_downcase | IN(\"hold\", \"do-not-merge\", \"needs-human\", \"blocked\")))
+          | .number" 2>/dev/null
 }
 
 # Disarm every PR that is armed-but-unlabelled: for each number from
@@ -867,13 +882,13 @@ disarm_stale_automerge() { # [$1=label]
   while IFS= read -r pr; do
     [ -n "$pr" ] || continue
     if gh pr merge "$pr" --disable-auto >/dev/null 2>&1; then
-      echo "WARNING: PR #$pr â€” auto-merge was ARMED but the '$label' gate label is gone; disarming (issue #1668)" >&2
+      echo "WARNING: PR #$pr â€” auto-merge was ARMED but the PR is on hold or has no '$label' gate label; disarming (issue #1668)" >&2
       echo "disarmed:$pr"
     else
       # Disarm FAILED â€” the PR is still armed with no gate label. Never swallow
       # this: an armed-but-unlabelled PR that resisted --disable-auto is exactly
       # the state that merges unreviewed. Surface it loudly for the operator.
-      echo "WARNING: PR #$pr â€” FAILED to disable auto-merge (still ARMED without the '$label' gate label); needs operator attention (issue #1668)" >&2
+      echo "WARNING: PR #$pr â€” FAILED to disable auto-merge (still ARMED while on hold or without the '$label' gate label); needs operator attention (issue #1668)" >&2
       echo "disarm-failed:$pr"
     fi
   done < <(armed_without_gate_label "$label")

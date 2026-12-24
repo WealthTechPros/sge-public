@@ -113,6 +113,7 @@ Two compensating mechanisms, both proven in-session:
 
 2. **Disarm pass** — every cycle, `disarm_stale_automerge` runs
    `gh pr merge <n> --disable-auto` on any PR that is armed
-   (`autoMergeRequest != null`) but no longer carries the gate label. This is
+   (`autoMergeRequest != null`) but is on hold (`hold`, `do-not-merge`, `needs-human`, `blocked`), or no longer
+   carries the gate label. A held PR can carry `pr-reviewed`. This is
    what makes arming safe at all: an irreversible action needs a compensating
    reversal, or the gate is one-way.

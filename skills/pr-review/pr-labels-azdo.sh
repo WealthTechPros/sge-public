@@ -195,7 +195,8 @@ _prl_azdo_main() {
         [ "$crc" -eq 0 ] || return "$crc"
       fi
       if [ "$cmd" = pass ]; then
-        _prl_azdo_has "$labels" hold && { _prl_azdo_err "refusing: PR #$pr carries the hold tag (exit 8)"; return 8; }
+        grep -qixE 'hold|do-not-merge|needs-human|blocked' <<<"$labels" \
+          && { _prl_azdo_err "refusing: PR #$pr carries a hold tag (hold, do-not-merge, needs-human or blocked) (exit 8)"; return 8; }
         [ "$(printf '%s' "$pj" | jq -r '.isDraft')" != "true" ] || { _prl_azdo_err "refusing: PR #$pr is a draft"; return 1; }
         local ci result
         ci="$(bash "$aa" pr-ci "$origin" "$pr")" || { _prl_azdo_err "refusing: CI state for PR #$pr is unreadable (fail closed)"; return 1; }
@@ -301,7 +302,7 @@ _prl_azdo_main() {
       bash "$aa" pr-remove-label "$origin" "$pr" changes-requested || return 1
       _prl_azdo_release_claim reviewing
       echo "PR #$pr: review passed — held for human sign-off"
-      echo "Remove the 'hold' tag once sign-off is obtained; the next review cycle will promote normally."
+      echo "pr-reviewed is not shown beside a hold on Azure DevOps. Once a person removes the 'hold' tag, review the PR again to pass it."
       ;;
     apply-hold)
       local reason="" hhead="" cats="" session="" order="" hb

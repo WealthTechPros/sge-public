@@ -49,7 +49,14 @@ fpr_merge_ready() {
   pr_json="$(hpr_view "$pr" --json body,labels 2>/dev/null)" \
     || { _fpm_err "fpr_merge_ready: could not fetch PR $pr"; return 2; }
   body="$(printf '%s' "$pr_json" | jq -r '.body // ""' 2>/dev/null)"
-  labels="$(printf '%s' "$pr_json" | jq -r '.labels[].name' 2>/dev/null)"   # one name per line
+  labels="$(printf '%s' "$pr_json" | jq -r '.labels[].name' 2>/dev/null | tr -d '\r')" \
+    && printf '%s' "$pr_json" | jq -e '.labels | type == "array"' >/dev/null 2>&1 \
+    || { echo "GATE_FAIL:labels_unknown"; return 1; }   # one name per line
+
+  # A held PR that passed review carries the gate label too: the hold decides, on every host.
+  if grep -qixE 'hold|do-not-merge|needs-human|blocked' <<<"$labels"; then
+    echo "GATE_FAIL:held"; return 1
+  fi
 
   # Azure DevOps (#2985): gate 1 is the NATIVE work-item link (DR6), not body
   # text. Gate 2 always applies (no branch protection backstops it) and does
