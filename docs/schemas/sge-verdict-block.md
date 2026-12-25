@@ -219,6 +219,10 @@ existing fields without updating both parser implementations (see
 
 ### Field notes
 
+**`quality_gates_scope`** — PR Warden's reviewer may take the repo's full test suite from CI
+(SPEC-090, sge#3874). It then writes `scoped # full suite from CI: <run link>`: only the scoped
+tests ran on the review host.
+
 **`verdict`** — `pass` satisfies the independence gate (case-insensitive);
 `fail` does not. `incomplete` (SPEC-090, sge#2996) means a required lane could not
 execute (no network/pytest in the sandbox, a lane timeout under the cap, or the
