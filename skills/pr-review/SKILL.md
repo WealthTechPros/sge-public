@@ -156,9 +156,9 @@ Every agent ends its reply with a fenced JSON array (`{file, line, severity: blo
 
 ## Phase 3: Quality Gates (concurrent with Phase 2)
 
-Run the repo's quality suite (commands in CLAUDE.md) **as background tasks in the same message as the Phase 2 batch**: static analysis, lint (zero warnings), tests, coverage. A still-running gate blocks the verdict, not dispatch. **No background gate may outlive the run:** collect or cancel every gate before the verdict, on any exit path (success, timeout, error) (`bg-wait`, #1871).
+Run static analysis, lint (zero warnings) and the tests **of the area the diff touches** (commands in CLAUDE.md) **as background tasks with the Phase 2 batch**. A running gate blocks the verdict, not dispatch. **No background gate may outlive the run:** collect or cancel every gate before the verdict, on any exit path (`bg-wait`, #1871).
 
-**Never improvise a partial/"smart" test subset (#2267).** Run the `test-scope:`-marked command only when every changed file matches a declared prefix; any unmatched file, empty match, or no marker → full suite. No documented suite → discover, bound, report ([rules](references/dispatch-scaling.md#test-scoping-convention-for-claudemd-issue-2267)).
+**CI is the full suite: never run it here (sge#3882).** It must be green on the exact head: red → fail; missing, skipped or not run → `quality_gates: not-run`, `incomplete`. Read any workflow or test-selection change: narrowed, skipped or weakened tests are a finding. No CI suite → run the tests here. [Rules](references/dispatch-scaling.md#test-scoping-convention-for-claudemd-issue-2267).
 
 When they apply: **diff coverage** when `coverage_floor` is declared ([`diff-coverage-gate.md`](references/diff-coverage-gate.md)) · **suite order** at `DIFF_RISK` low/medium/high (`prose`/`trivial`/`generated` skip): re-run with the native shuffle (Vitest `sequence.shuffle`), never hand-roll a shuffler, no native support → `suite_order: not-run`; passing in default order but failing in randomized order → `major`/`test-isolation` ([`suite-order-gate.md`](references/suite-order-gate.md)) · **mutation gate** ([`mutation-gate.md`](references/mutation-gate.md)): `mutation_gate: not-run` is **not a pass**, so apply its manual fallback on any guard/gate/error-path change.
 

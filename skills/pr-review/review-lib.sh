@@ -1287,7 +1287,23 @@ rl_idempotency_check() {
     fi
   fi
 
+  # 3. Conflict / failed required check / two-round cap (review_precheck.py).
+  rl_review_precheck "$pr" || return 3
+
   return 0
+}
+
+# Stop (non-zero) before any claim when review_precheck.py says no review may
+# start. GitHub only; anything it cannot read or run proceeds, as above.
+rl_review_precheck() { # <pr>
+  local repo rc=0 script="${BASH_SOURCE[0]%/*}/../../services/review-daemon-poc/review_precheck.py"
+  [ "$(sge_pr_host)" = azdo ] && return 0
+  repo=$(rl__repo) || return 0
+  case "${REVIEW_MODE:-}" in
+    advisory|shadow) python3 "$script" "$repo" "$1" --no-write || rc=$? ;;
+    *) python3 "$script" "$repo" "$1" || rc=$? ;;
+  esac
+  [ "$rc" -ne 3 ]
 }
 
 # Azure Repos review coverage (#2989): "commit: <sha>" of the newest verdict
