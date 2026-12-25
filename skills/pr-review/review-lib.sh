@@ -1729,6 +1729,7 @@ rl_qa_page_signals() {
 # CHANGES_REQUESTED count across ALL reviews on the PR — must be 0 before
 # arming auto-merge (a PR can carry two disagreeing reviews; arming off the
 # most recent alone ships the defect the earlier one caught).
+# CodeRabbit is left out: it only advises. Everyone else counts.
 rl_changes_requested() {
   local pr="$1" repo
   repo=$(rl__repo) || return 1
@@ -1753,7 +1754,7 @@ rl_changes_requested() {
     return 0
   fi
   gh api "repos/$repo/pulls/$pr/reviews" --jq \
-    '[.[] | select(.state == "CHANGES_REQUESTED")] | length'
+    '[.[] | select(.state == "CHANGES_REQUESTED" and .user.login != "coderabbitai[bot]")] | length'
 }
 
 # Count of failing checks on the PR head.
