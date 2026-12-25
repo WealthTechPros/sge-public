@@ -107,8 +107,8 @@ names the deadline (UTC) and a soft deadline 150 s earlier.
   `pass`), with the reason, e.g. `timed out: <lane> did not finish within the <cap> s review cap`, or
   the check the sandbox cannot execute and why. Post it as a plain COMMENT (`rl_post_verdict` refuses
   it as APPROVE or REQUEST_CHANGES), do not run `pr-labels.sh pass` or `fail`, and end with
-  `pr-labels.sh release-review`. The daemon retries every required lane once, then hands the PR to a
-  human.
+  `pr-labels.sh release-review`. The daemon never retries a time-out: it quarantines the PR until a
+  new commit. Other reasons get one retry where it can succeed, then a person.
 - A genuine finding in a lane that did run still makes the verdict `fail`.
 - An unfinished **optional** lane is listed and sets `budget_exceeded: true`, `partial: true`; it does
   not fail the review.
@@ -124,6 +124,16 @@ A repo MAY declare which tests cover which paths, one marker per line in its `CL
 <!-- test-scope: skills/pr-review/ -> skills/tests/pr-review-*.test.sh -->
 ```
 
+**CI is the full suite (sge#3882).** Where CI runs the tests, never run the whole suite in a review:
+run the tests of the area the diff touches (the `test-scope:` globs that match, else the tests beside or
+named for the changed files), and read the CI run for the rest. CI counts only if it is green on the
+exact head, every shard ran (none skipped) and its log shows the tests ran. Red is `fail`; missing,
+skipped, still running or unclear is `quality_gates: not-run` and an `incomplete` verdict. A PR that
+changes a workflow or test selection: read that change and check CI still runs the tests; a narrowed,
+skipped or weakened run is a finding. Record `quality_gates_scope: scoped # full suite from CI: <link>`.
+
+**Only where no CI workflow runs the tests**, follow these steps:
+
 1. Grep `CLAUDE.md` for `test-scope:` lines. **No markers at all** → step 3 (full-suite path).
 2. Match each changed file to the prefixes, union the covering globs and expand them against the tree.
    Run the scoped set only if **all** hold: (a) every changed file matched a declared prefix; (b) the
@@ -137,8 +147,8 @@ A repo MAY declare which tests cover which paths, one marker per line in its `CL
    `quality_gates: not-run`, `quality_gates_scope: undeclared` and the reason. Never silently
    substitute a full-repo loop for a documented command that doesn't exist.
 
-Any ambiguity resolves to running more, never less. Scoping changes how much of the suite Phase 3
-covers, never whether it runs, at every tier.
+Without a CI suite, any ambiguity resolves to running more, never less. Scoping changes how much of the
+suite Phase 3 covers, never whether tests run, at every tier.
 
 ## Investigation depth & pragmatism guardrails (issue #888)
 
@@ -151,8 +161,8 @@ deep pass.
 - **Trust the PR's own tests first.** Read them once and judge them sound: a claim they mechanically
   prove needs no re-derivation. Go to vendor or upstream source **only** when no test in the PR covers
   the claim.
-- **Never re-run the repo-wide test suite yourself (issue #2456).** Phase 3 runs it once and that result
-  is authoritative. This holds at **every** tier, including `high`. To confirm one behaviour, run only the *targeted* test for it (`pytest path/to/test_x.py::test_y`).
+- **Never re-run the repo-wide test suite yourself (issue #2456).** CI runs it and that result is
+  authoritative (a repo with no CI suite: Phase 3 runs it once). This holds at **every** tier, including `high`. To confirm one behaviour, run only the *targeted* test for it (`pytest path/to/test_x.py::test_y`).
 - **Check the repo's documented dev-environment setup before any test command** and follow it exactly;
   a shared interpreter can import another worktree's code. If none is documented, say so. See
   [`troubleshooting.md`](troubleshooting.md#dispatched-lanes-redundantly-re-running-the-full-project-test-suite-issue-2456).
