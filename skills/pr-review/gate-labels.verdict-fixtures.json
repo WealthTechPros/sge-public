@@ -3222,6 +3222,23 @@
   "verdict": "pass"
  },
  {
+  "name": "SPEC-090 (sge#3882): a pass that says the suite was skipped by its own rules on a Markdown-only PR is a clean pass",
+  "reviews": [
+   {
+    "body": "```sge-verdict\nverdict: pass\nrecommendation: APPROVE\npr: 3008\ncommit: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\nreviewed_at: 2026-10-10T19:53:30Z\nplugin_ref: 4.38.30\nmode: delta\nsession: 568289e2-7ab3-4382-879c-ad5de860abe7\ngovernance_tier: absent\nblockers: 0\nmajors: 0\nminors: 0\ntraceability: SPEC-090\nquality_gates: pass\nquality_gates_scope: scoped # suite skipped by its own rules, Markdown-only PR: https://github.com/acme/widgets/actions/runs/1\ndiff_coverage: not-run\nqa_evidence: none\nunresolved_threads: 0\ntool_call_count: 0\ndiff_risk: high\nsuite_order: not-run\nmutation_gate: not-run\nspecialist_dispatch: full\nreview_tier: light\nreview_tier_reason: delta floor light (review-tier.sh delta: no new path); risk high -> dispatched\nbot_findings_folded: 0\nfindings_comment: inline\nbudget_exceeded: false\nnot_completed: none\ndelta_from: f0677c511b2ccff35c05ccfc8987abaf0209dfbb\nprior_findings_open: 0\ndelta_escalation: none\nrescued_env: false\nhold_active: false\nheld_for_human: false\nhead_moved: false\ncontrol_bearing: true\noracle_bearing: false\napplied_order: none\n```",
+    "submitted_at": "2026-10-01T10:00:00Z",
+    "state": "COMMENTED",
+    "user": {
+     "login": "wtp-sge[bot]"
+    },
+    "author_association": "NONE"
+   }
+  ],
+  "comments": [],
+  "sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+  "verdict": "pass"
+ },
+ {
   "name": "SPEC-090 allowlist (PR #3008 round 7): the daemon's approval-carried block is a clean pass",
   "reviews": [
    {
