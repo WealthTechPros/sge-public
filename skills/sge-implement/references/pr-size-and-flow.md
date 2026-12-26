@@ -2,6 +2,18 @@
 
 On 2026-11-23 three PRs took most of a day to land, each through 4–5 review rounds (#3684): they were too large, adversarial QA ran last, a stacked draft hid the diff from CodeRabbit, builders could not run the integration tests locally, and nothing was pushed until the end. These rules remove those causes. The thresholds and the stacked-draft ban were decided on 2026-11-24.
 
+## What to measure
+
+The measure of flow is **issues resolved**, then PRs merged.
+
+- An issue is resolved when every acceptance criterion is met and checked where it runs (in production, if it is deployed), with the evidence on the issue. A merged PR alone does not count.
+- Count folded, duplicate and not-planned issues separately. Never close or split issues to improve the number.
+- Finish before starting: with more than 8 PRs waiting in a repo (or the limit its CLAUDE.md sets), finish those before new work. Top-priority issues are the exception.
+- Fix review findings in the same PR. The [follow-up cap](../../lib/follow-up-cap.md) says when a finding may become an issue.
+- Every PR names the issue it helps finish. Every hold names its reason and who can clear it.
+- Merge PRs that edit the same files one at a time.
+- Never weaken a review, security, financial or independent check to improve the measure.
+
 ## Size gate
 
 Run it before the PR leaves draft (Phase 6), and before you push a commit that would grow the PR's scope:
