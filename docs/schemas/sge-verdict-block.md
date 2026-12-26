@@ -221,7 +221,9 @@ existing fields without updating both parser implementations (see
 
 **`quality_gates_scope`** — PR Warden's reviewer may take the repo's full test suite from CI
 (SPEC-090, sge#3874). It then writes `scoped # full suite from CI: <run link>`: only the scoped
-tests ran on the review host.
+tests ran on the review host. For a PR that changes only Markdown files, a suite its own workflow
+chose to skip is recorded as `scoped # suite skipped by its own rules, Markdown-only PR: <run link>`:
+that suite did not run.
 
 **`verdict`** — `pass` satisfies the independence gate (case-insensitive);
 `fail` does not. `incomplete` (SPEC-090, sge#2996) means a required lane could not

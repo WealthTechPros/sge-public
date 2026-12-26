@@ -132,6 +132,25 @@ skipped, still running or unclear is `quality_gates: not-run` and an `incomplete
 changes a workflow or test selection: read that change and check CI still runs the tests; a narrowed,
 skipped or weakened run is a finding. Record `quality_gates_scope: scoped # full suite from CI: <link>`.
 
+**Markdown-only exception.** A suite skipped by its own rules does not count as missing, and is not a
+finding, when **all** of these hold. Otherwise the paragraph above applies unchanged.
+
+- Every file in the whole PR, not only the delta, is a regular `.md` file (no symlink or submodule),
+  both names of a rename included.
+- The suite's own workflow ran on the exact head, and its scope step or path rules chose to skip because
+  of which files changed. Read the workflow and the run to confirm it. A skip decided by a title, label,
+  draft state or commit message, or because a job it needs failed or was cancelled, does not count.
+- Every job of the suite concluded success, skipped or neutral. Cancelled, failed, still running, no run
+  at all or an unclear reason: no exception. A red suite is still `fail`.
+- The PR changes no workflow and nothing that decides which tests run.
+- No test reads a changed file, or that test ran and passed in CI on this head; and nothing runs one as
+  code. Skills, prompts and fixtures are often tested: search before relying on this.
+
+Only the test suite is excused. Read the whole change; every other gate still applies, and the
+client-data and security checks must be green. Record `quality_gates: pass` with
+`quality_gates_scope: scoped # suite skipped by its own rules, Markdown-only PR: <run link>`, and say in
+the Quality Gates section that the suite was skipped, never that it passed.
+
 **Only where no CI workflow runs the tests**, follow these steps:
 
 1. Grep `CLAUDE.md` for `test-scope:` lines. **No markers at all** → step 3 (full-suite path).
