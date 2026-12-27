@@ -517,11 +517,10 @@ Prompt:
   1. gh pr diff <PR_NUMBER>
   2. Run /sge:pr-review #<PR_NUMBER>
   3. If no blocking issues:
-       gh pr review <PR_NUMBER> --approve --body "LGTM -- auto-review passed."
+       (/sge:pr-review posts the verdict itself; never approve with `gh` yourself)
        (never `gh pr ready` -- the implementation lane already undrafted, #2806)
        Write: {"pr":<PR>,"issue":<N>,"outcome":"approved","completedAt":"<ISO>"}
   4. If blocking issues:
-       gh pr review <PR_NUMBER> --request-changes --body "<findings>"
        Write: {"pr":<PR>,"issue":<N>,"outcome":"changes_requested","completedAt":"<ISO>"}
 
   Write to: /tmp/team-pipeline-review-<PR_NUMBER>.json

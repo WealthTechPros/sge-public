@@ -1394,6 +1394,20 @@ _repo_has_dedicated_automerge_bot() {
   [ -n "$hit" ]
 }
 
+# requireAppIdentity (app-identity.sh): every write below runs under the review
+# App token, or not at all. Azure Repos has already left above.
+# shellcheck source=skills/pr-review/app-identity.sh
+. "${_PRL_SCRIPT_DIR}/app-identity.sh"
+case "$CMD" in
+  status|claim-status|review-coverage) ;;
+  *)
+    if sge_app_required; then
+      _PRL_TOKEN=$(bash -c '. "$1" && rl_app_installation_token' _ "${_PRL_SCRIPT_DIR}/review-lib.sh") || _PRL_TOKEN=""
+      [ -n "$_PRL_TOKEN" ] || { sge_refuse_login_write "pr-labels $CMD"; exit 9; }
+      export GH_TOKEN="$_PRL_TOKEN"
+    fi ;;
+esac
+
 # Resolve the agent-bot login once in this shell for the claim subcommands, so
 # the readers below (often run in $(...) subshells) inherit it instead of each
 # re-fetching. The readers also resolve it themselves, so a command missing

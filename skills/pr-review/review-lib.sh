@@ -260,7 +260,7 @@
 # security-sensitive. Added explicit (^|/)security/ and (^|/)secrets/
 # alternatives rather than relying on substring luck.
 rl_security_glob_regex() {
-  printf '%s\n' 'auth|(^|/)middleware/|token|secret|(^|/)config/|(^|/)crypto|migrat|(^|/)security/|(^|/)secrets/|login|session|jwt|passw(or)?d|credential|permission|rbac|(^|[^[:alnum:]])acl|acls?([^[:alnum:]]|$)|acls?(service|manager|polic|rule|entr|list|check|guard|provider|store|repo|config|util|helper|handler|middleware|filter|resolver|validator|evaluator)|cookie|csrf|(^|[^[:alnum:]])cors([^[:alnum:]]|$|config|policy|options|origin|handler|middleware)|oidc|saml|(^|[^[:alnum:]])sso([^[:alnum:]]|$|[a-su-z])|encrypt|decrypt|cipher|(^|[^[:alnum:]])certs?([^[:alnum:]]|$)|certif|(^|[^[:alnum:]])m?tls|webhook|(^|/)[.]env([.]|$)|(^|/)[.]github/workflows/|(^|/)hooks/|hooks[.]json|review-lib[.]sh'
+  printf '%s\n' 'auth|(^|/)middleware/|token|secret|(^|/)config/|(^|/)crypto|migrat|(^|/)security/|(^|/)secrets/|login|session|jwt|passw(or)?d|credential|permission|rbac|(^|[^[:alnum:]])acl|acls?([^[:alnum:]]|$)|acls?(service|manager|polic|rule|entr|list|check|guard|provider|store|repo|config|util|helper|handler|middleware|filter|resolver|validator|evaluator)|cookie|csrf|(^|[^[:alnum:]])cors([^[:alnum:]]|$|config|policy|options|origin|handler|middleware)|oidc|saml|(^|[^[:alnum:]])sso([^[:alnum:]]|$|[a-su-z])|encrypt|decrypt|cipher|(^|[^[:alnum:]])certs?([^[:alnum:]]|$)|certif|(^|[^[:alnum:]])m?tls|webhook|(^|/)[.]env([.]|$)|(^|/)[.]github/workflows/|(^|/)hooks/|hooks[.]json|review-lib[.]sh|(^|/)[.]claude/sge[.]json$'
 }
 
 # Host dispatch for PR reads (SPEC-110 S4, issue #2985): `sge_gh_pr` runs
@@ -296,7 +296,7 @@ rl__azdo_unrouted() {
 # prints the new closed thread's numeric id. GitHub behaviour is unchanged.
 #   rl__post_issue_comment       <repo> <pr> <body>  App-token (rl_gh) POST; prints
 #                                the response JSON ({"id": N} on Azure Repos)
-#   rl__post_issue_comment_plain <repo> <pr> <body>  ambient-gh POST (--jq .id)
+#   rl__post_issue_comment_plain <repo> <pr> <body>  rl_gh POST (--jq .id)
 rl__azdo_post() { # <pr> <body> -> {"id": N}
   local origin f tid rc=0
   origin=$(git remote get-url origin 2>/dev/null) || return 1
@@ -313,7 +313,7 @@ rl__post_issue_comment() {
 }
 rl__post_issue_comment_plain() {
   if [ "$(sge_pr_host)" = azdo ]; then rl__azdo_post "$2" "$3"; return; fi
-  gh api "repos/$1/issues/$2/comments" -f body="$3" --jq '.id'
+  rl_gh api "repos/$1/issues/$2/comments" -f body="$3" --jq '.id'
 }
 
 # rl_scratch_file <pr> [label] -- print a PR-scoped, collision-proof scratch
@@ -1560,7 +1560,7 @@ rl_ensure_closing_link() {
     done < <(printf '%s' "$tracking_raw" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
   fi
 
-  gh pr edit "$pr" --repo "$repo" --body "$(printf '%s\n\nFixes #%s' "$body" "$n")"
+  rl_gh pr edit "$pr" --repo "$repo" --body "$(printf '%s\n\nFixes #%s' "$body" "$n")"
 }
 
 # QA evidence (#732): sets QA_COMMENT (latest qa-audit-report comment body,
@@ -2197,6 +2197,9 @@ rl_app_token_cached() {
   printf '%s\n' "$tok"
 }
 
+# shellcheck source=skills/pr-review/app-identity.sh
+. "$(dirname "${BASH_SOURCE[0]:-$0}")/app-identity.sh"
+
 # rl_gh <gh-args...> -- run `gh` with the wtp-sge App installation token as
 # GH_TOKEN when available (15k/hr App tier), else transparently with the
 # ambient auth (PAT/GH_TOKEN already in the environment — 5k/hr). Drop-in for a
@@ -2209,6 +2212,17 @@ rl_gh() {
   if tok=$(rl_app_token_cached); then
     GH_TOKEN="$tok" gh "$@"
     return $?
+  fi
+  # Required and no token: refuse EVERY call, so nothing has to tell a read from
+  # a write. Targets come from whole arguments only, never from field values.
+  local a prev="" targets=()
+  for a in "$@"; do
+    case "$prev" in --repo|-R) targets+=("$a") ;; esac
+    [[ "$a" =~ ^/?repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/|\?|$) ]] && targets+=("${BASH_REMATCH[1]}")
+    prev="$a"
+  done
+  if sge_app_required ${targets[@]+"${targets[@]}"}; then
+    sge_refuse_login_write rl_gh; return 9
   fi
   if [ -z "${RL_APP_TOKEN_PAT_WARNED:-}" ]; then
     echo "rl_gh: no wtp-sge App token available -- using ambient PAT auth (5000/hr REST tier). Set SGE_REVIEW_APP_* to get the 15000/hr App tier (issue #1149)." >&2
@@ -2695,6 +2709,10 @@ rl_post_verdict() {
   # an unreadable draft state refuses too (fail closed). Same refusal exit code (7).
   if [ "$event" = "APPROVE" ]; then
     local isdraft
+    # Say so here: the reads below would fail first and report a draft (exit 7).
+    if [ "$(sge_pr_host)" != azdo ] && ! rl_app_token_cached >/dev/null && sge_app_required "$repo"; then
+      sge_refuse_login_write rl_post_verdict; return 9
+    fi
     if [ "$(sge_pr_host)" = azdo ]; then
       isdraft=$(sge_gh_pr view "$pr" --json isDraft --jq .isDraft 2>/dev/null | tr -d '[:space:]') || isdraft=""
     else
@@ -2795,6 +2813,22 @@ rl_post_verdict() {
       echo "rl_post_verdict: could not obtain an App installation token -- falling back to PAT identity (issue #862)" >&2
     fi
   fi
+  if sge_app_required "$repo"; then
+    sge_refuse_login_write rl_post_verdict; return 9
+  fi
+  # The signed-in login may be a person's, so it APPROVEs only when the repo names
+  # it as reviewer; otherwise APPROVE goes to the COMMENT path below.
+  local login author may_post=1
+  login=$(gh api user --jq .login 2>/dev/null) || login=""
+  body+=$'\n\n'"_Posted with the signed-in login \`${login:-unknown}\`, not a review App._"
+  if [ "$event" = "APPROVE" ]; then
+    # Nor as the PR's author; an unreadable author refuses.
+    author=$(rl_gh pr view "$pr" --json author --jq .author.login 2>/dev/null) || author=""
+    if [ -z "$author" ] || [ "${author,,}" = "${login,,}" ] || ! sge_login_is_reviewer "$repo" "$login"; then
+      may_post=""
+      echo "rl_post_verdict: not approving as \`${login:-unknown}\` -- it is not this repo's named reviewer, or it may be the PR's author. To change the reviewer, ask the repo's owner; only a dedicated reviewer account may be named." >&2
+    fi
+  fi
   # PAT / bot fallback -- the current behaviour (self-approval blocked). Uses
   # the same REST endpoint as App mode (`gh api ... /reviews`), not
   # `gh pr review`, so the response JSON yields a review id here too (#2292)
@@ -2804,7 +2838,7 @@ rl_post_verdict() {
     REQUEST_CHANGES) flag="REQUEST_CHANGES" ;;
     COMMENT)         flag="COMMENT" ;;
   esac
-  if resp=$(gh api --method POST "repos/${repo}/pulls/${pr}/reviews" \
+  if [ -n "$may_post" ] && resp=$(gh api --method POST "repos/${repo}/pulls/${pr}/reviews" \
        -f "event=${flag}" -f "body=${body}" ${pin[@]+"${pin[@]}"} 2>/dev/null); then
     rid=$(printf '%s' "$resp" | jq -r '.id // empty' 2>/dev/null)
     echo "rl_post_verdict: posted ${event} review on PR #${pr} via PAT/bot identity" >&2
@@ -2826,13 +2860,13 @@ rl_post_verdict() {
     # silently proceeding to label the PR as reviewed when no approval was
     # actually granted (the review-independence gate would then reject it
     # anyway, but only AFTER the label already claimed otherwise).
-    echo "rl_post_verdict: ${flag} rejected (self-authored PR?) -- posting as COMMENT with the recommendation stated in-body" >&2
+    echo "rl_post_verdict: ${flag} not posted as a review by the signed-in login (not the named reviewer, or self-authored PR) -- posting as COMMENT with the recommendation stated in-body" >&2
     # The marker goes after the Recommendation line, so the body still starts
     # with it (the daemon's own-fallback prefix check) -- sge#2808.
     if resp=$(gh api --method POST "repos/${repo}/pulls/${pr}/reviews" \
          -f "event=COMMENT" -f "body=Recommendation: ${event}"$'\n\n'"$(rl_verdict_mark_body "$body")" ${pin[@]+"${pin[@]}"} 2>/dev/null); then
       rid=$(printf '%s' "$resp" | jq -r '.id // empty' 2>/dev/null)
-      echo "rl_post_verdict: verdict recorded as COMMENT only (PAT self-approval rejected) -- pr-reviewed must not be applied from this verdict (issue #2261)" >&2
+      echo "rl_post_verdict: verdict recorded as COMMENT only (PAT identity) -- pr-reviewed must not be applied from this verdict (issue #2261)" >&2
       if [[ "$rid" =~ ^[0-9]+$ ]]; then
         printf '%s\n' "$rid"
       fi
