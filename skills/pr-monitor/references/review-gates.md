@@ -23,7 +23,7 @@ Follow through by gate:
   ```
 
   If the review passed but `status` doesn't show `reviewed=true`, re-run the review rather than patching labels by hand.
-- **Approval gate** — `reviewDecision: REVIEW_REQUIRED`. Run `/sge:pr-review "$pr"`; if clean, **approve** (`gh pr review "$pr" --approve`). The only forced escalation is GitHub's **self-approval** block (you can't approve a PR you authored; `hooks/git-policy-guard.sh` (SPEC-132) also denies the attempt): post the review as a comment and run from a non-author identity or flag the single approval click for the human — the policy is satisfied, only the mechanic isn't.
+- **Approval gate** — `reviewDecision: REVIEW_REQUIRED`. Run `/sge:pr-review "$pr"`; if clean, that run approves through `rl_post_verdict`. Never approve with `gh` yourself: that signs off as the signed-in login. The only forced escalation is GitHub's **self-approval** block (you can't approve a PR you authored; `hooks/git-policy-guard.sh` (SPEC-132) also denies the attempt): post the review as a comment and run from a non-author identity or flag the single approval click for the human — the policy is satisfied, only the mechanic isn't.
 
 - **Conversation-resolution gate** — `mergeStateStatus: BLOCKED` with all checks green and review APPROVED (`reviewDecision: APPROVED`, `pr-reviewed` present) means `required_conversation_resolution`: unresolved threads, typically the `github-advanced-security` / skillspector bot on a first-party skill's own instructions (waived at the SkillSpector gate, SPEC-059). Clear ONLY those adjudicated-benign threads:
 

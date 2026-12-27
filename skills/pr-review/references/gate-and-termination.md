@@ -87,12 +87,26 @@ Both modes post a PR review through `gh api --method POST repos/{repo}/pulls/{pr
 `gh pr review`. **Self-authored PRs:** GitHub rejects `APPROVE`/`REQUEST_CHANGES` on your own PR, so
 the helper retries: post the review with `event=COMMENT` and state the recommendation in the body.
 
+**The signed-in login posts an `APPROVE` only if it is the named reviewer,** because it may be a
+person's: `"reviewerLogin": "<login>"` in `.claude/sge.json` on the default branch (never the
+checkout or PR head). **Ask the repo's owner; only a dedicated reviewer account may be named** —
+naming a person's account lets agents approve as that person. It never approves its own PR, and a
+change to `.claude/sge.json` gets a security review (not yet a required human one). Otherwise the `APPROVE` is posted as a comment (exit 3). Every review posted
+with the login names it.
+
+**`requireAppIdentity`** (`app-identity.sh`): set `"requireAppIdentity": true` in `.claude/sge.json`
+(on the default branch, or in `$HOME` for one machine) and review and label writes refuse without an
+App token (exit 9) instead of using the login: `rl_gh` refuses every call, reads included, and an
+unreadable setting counts as on. The App then also needs
+`issues: write` (labels), and `contents: write` for `pass --auto-merge`.
+
 ## PAT self-approval degradation gate (issue #2261)
 
-When a PAT-mode verdict on a self-authored PR falls back to a comment, `rl_post_verdict` returns
+When a PAT-mode verdict falls back to a comment (an `APPROVE` by a login that is not the named reviewer, or a self-authored PR), `rl_post_verdict` returns
 **exit 3**. Check `VERDICT_POST_STATUS` **before any label transition**. On 3, never call `pass`:
 report `labelState: none` and `stopReason: review-identity-unavailable`, and name the missing App
-credential set above, so an orchestrator can re-dispatch with it. No other case returns 3.
+credential set above, so an orchestrator can re-dispatch with it. A passing verdict on a held PR that is your own
+also returns 3.
 
 ## Self-verify the posted verdict (issue #2292)
 
