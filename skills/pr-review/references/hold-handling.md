@@ -50,11 +50,12 @@ esac
 - **Security finding (Phase 5):** any `major` or `blocker` with `category: security` →
   `pr-labels.sh apply-hold $PR`. Under a delegation policy add `--reason
   self-fixed-security-major|escalate …`.
-- **`pass` refuses with exit 8** while `hold` is present, or when its state cannot be read.
+- **`pass` never arms or merges a held PR** (any of the four labels): it takes the `held` path below.
+  It refuses with exit 8 when a hold appears mid-run or the state cannot be read.
 - **Held outcome:** when `hold` is present at Phase 6 in a non-advisory run and the review is clean,
   call `pr-labels.sh held $PR --expect-head "$REVIEWED_HEAD"`, not `pass`. It runs every `pass` check,
   then shows `pr-reviewed` beside `hold` and never arms or merges. It adds the label only when a required
-  check that reads the hold label is red on the PR. Otherwise it releases the claim and says why the
+  check that reads the PR's hold labels is red on the PR. Otherwise it releases the claim and says why the
   label is missing (exit 0): report that. It refuses with exit 12 while auto-merge is armed: report that
   too, since someone must turn it off first. Findings → `fail`, which leaves
   `hold`. Record `held_for_human: true`; `/sge:pr-monitor` then skips the PR.
