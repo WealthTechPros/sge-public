@@ -38,8 +38,8 @@ sge_defer_gate() {
     [[ "$(gh api "repos/$(_claim_repo_full)/compare/$base...$live_base" --jq .status)" == ahead ]]; } || {
     echo 'refusing deferred gate: reviewed head moved or base rewritten' >&2; return 1;
   }
-  held=$(hold_status) || return 1
-  [[ "$held" != *'hold=true'* ]] || return 1
+  held=$(all_holds_status) || return 1
+  [[ "$held" == *' holds=' ]] || return 1
   assert_required_checks_green || return 1
   gh pr comment "$pr" --body "<!-- sge-independent-gate-validation head=$head base=$base${from:+ delta_from=$from} -->" >/dev/null || return 1
   echo "PR #$pr: pass guards validated; gate promotion deferred to controller"
