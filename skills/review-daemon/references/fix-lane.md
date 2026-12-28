@@ -118,6 +118,7 @@ Dispatch logs record the lane in their header (`# dispatch PR #N @ <ts> kind: fi
 | Variable | Default | Effect |
 |---|---|---|
 | `REVIEW_DAEMON_FIX_LANE` | on | `0` disables the lane: fix candidates take the review path (pre-fix-lane behaviour). |
+| `REVIEW_DAEMON_DRAFT_LANE` | off | `1`: bot-authored drafts with a red check (required or not) or a conflict are fixed, two attempts per head and then one comment and `needs-human`; drafts whose checks are all green are marked ready by the author identity; a review starts only when every check is green. Drafts by people, drafts a person put back to draft, forks, and PRs with a hold or block label are left alone. A check that never turns green before review belongs in `REVIEW_DAEMON_FIX_IGNORE_CHECKS`. A red non-required check on a PR that is already ready is fixed only with `REVIEW_DAEMON_FIX_NONREQUIRED_CHECKS=1`. |
 | `REVIEW_DAEMON_FIX_MAX_ATTEMPTS` | `2` | Fix attempts per PR per window. |
 | `REVIEW_DAEMON_FIX_WINDOW_SECONDS` | `86400` | Rolling window for the attempt cap. |
 | `REVIEW_DAEMON_FIX_LEDGER_PATH` | `$REVIEW_DAEMON_LOG_DIR/fix-ledger.json` | Ledger file (in-memory only when neither is set). |
