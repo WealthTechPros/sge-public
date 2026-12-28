@@ -1287,7 +1287,7 @@ rl_idempotency_check() {
     fi
   fi
 
-  # 3. Conflict / failed required check / two-round cap (review_precheck.py).
+  # 3. Conflict / failed required check / round cap (review_precheck.py).
   rl_review_precheck "$pr" || return 3
 
   return 0
