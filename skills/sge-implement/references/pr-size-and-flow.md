@@ -22,13 +22,18 @@ Run it before the PR leaves draft (Phase 6), and before you push a commit that w
 bash "$SGE_ROOT/skills/sge-implement/pr-size-gate.sh" origin/main
 ```
 
-| Changed lines (added + deleted) | Result | What to do |
-|---|---|---|
-| up to 1,500 | `ok` | Carry on. |
-| over 1,500 | `warn` (exit 0) | Say in the PR body how big it is and why it could not be smaller. |
-| over 3,000 | `split` (exit 1) | Do not open it for review. Split it into smaller PRs, each one reviewable on its own. |
+It reports a PR that has:
 
-The thresholds are approximate on purpose: `SGE_PR_WARN_LINES` and `SGE_PR_SPLIT_LINES` override them. A base the script cannot resolve, or a threshold override that is not a non-negative integer, exits 2, never `ok`.
+- more than **500 changed lines** (added + deleted). Split it into PRs that can each be reviewed alone;
+- code added and no test lines added;
+- more than 300 test lines added, and more than two for each code line. Remove tests that repeat a behaviour;
+- a change to the check itself.
+
+The limits, what is not counted (lock files, generated files, data) and the reasons are in [`pr-limits.conf`](../pr-limits.conf). `.github/workflows/pr-limits.yml` runs the same script in CI from the base branch, so a PR cannot weaken its own check. `mode report` only warns; `mode blocking` fails the check. A base the script cannot resolve exits 2, never `ok`.
+
+**Exception:** a person named in the workflow's `PR_LIMIT_APPROVERS` adds the `pr-limits-approved` label. The check reads who applied it, so a label from a bot, an app or anyone else does nothing. Agents never apply it: ask.
+
+These limits are heuristics. They catch bloat; they cannot show that code is the simplest that works.
 
 **One issue per PR once it is open.** Open a new PR rather than adding a second issue to an open one. Theme bundling (the lean flow) still applies, but only within the cap, and the bundle is chosen before the PR opens.
 
