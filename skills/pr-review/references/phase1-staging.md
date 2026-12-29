@@ -45,8 +45,12 @@ REVIEWED_HEAD=$(rl_head_sha "$PR")                               # pin the revie
 wait
 ```
 
-Evaluate the short-circuit / delta / pass-through gates (see SKILL.md) **before** Stage 1 — a fired
-gate stops here and spends nothing further. `rl_phase5_verdict` (a body READ that feeds the
+Evaluate the short-circuit and hold gates (see SKILL.md), then claim the gate with
+`pr-labels.sh start-review` (sge#3846): the claim is the first write and comes before every read
+below, so `pr-reviewing` is on within seconds of dispatch. Then evaluate the delta / pass-through
+gates **before** Stage 1 — a fired gate stops here and spends nothing further. The claim is already
+held, so a stop with no `pass`/`fail` runs `pr-labels.sh release-review $PR` first (deferred gate: the
+controller cleans up). `rl_phase5_verdict` (a body READ that feeds the
 pass-through) belongs to this gate evaluation and MUST complete before Stage 2's body write.
 
 ## Stage 1 — parallel read fan-out (only if no gate fired)

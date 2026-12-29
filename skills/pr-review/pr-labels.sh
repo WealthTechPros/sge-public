@@ -636,7 +636,7 @@ $(gh api "repos/$_rf/issues/$PR/comments" --paginate \
 post_claim_comment() {
   # Optional $1 = lane (review | fix | work) for the shared claim protocol;
   # absent keeps the historical review-claim shape.
-  local lane="${1:-}" owner claimed_at body _rf meta
+  local lane="${1:-}" owner claimed_at body _rf meta shown
   owner="${SGE_AGENT_ID:-$(hostname 2>/dev/null || echo "unknown")}"
   claimed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   if [[ -n "$lane" ]]; then
@@ -644,8 +644,16 @@ post_claim_comment() {
       '{owner:$o, claimedAt:$c, ttl:$t, lane:$l}')
     body="$(printf '```%s\n%s\n```' "$CLAIM_COMMENT_FENCE" "$meta")"
   else
-    body="$(printf '```%s\n{"owner":"%s","claimedAt":"%s","ttl":%d}\n```' \
-      "$CLAIM_COMMENT_FENCE" "$owner" "$claimed_at" "$CLAIM_COMMENT_TTL")"
+    # The review claim also says in plain words what the label means (sge#3846):
+    # a person merged a PR while its review was still starting. The text
+    # sits AFTER the fence, so every reader of the metadata block is unaffected.
+    meta=$(jq -cn --arg o "$owner" --arg c "$claimed_at" --argjson t "$CLAIM_COMMENT_TTL" \
+      '{owner:$o, claimedAt:$c, ttl:$t}')
+    # Backticks and newlines would break out of the code span in the sentence.
+    shown=$(printf '%s' "$owner" | tr -d '`\r\n')
+    body="$(printf '```%s\n%s\n```\n\n%s' \
+      "$CLAIM_COMMENT_FENCE" "$meta" \
+      "Review in progress by \`$shown\`. Do not merge while \`$REVIEWING\` is on. Ready to merge only when \`$REVIEWED\` is on, \`$CHANGES_REQUESTED\` is off, CI is green and the review is APPROVED on the current head.")"
   fi
   _rf="$(_claim_repo_full)"
   if [[ -z "$_rf" ]]; then
@@ -1885,7 +1893,7 @@ case "$CMD" in
       esac
     done
     # Claim-check guard (issue #981): the pr-reviewing claim label is the FIRST
-    # thing a review applies (Phase 2 `start-review`) — the anchor of the #699
+    # thing a review applies (`start-review`, at the end of Stage 0 since sge#3846) — the anchor of the #699
     # concurrency guard and the only "review in progress" signal a human or the
     # fleet can see mid-review. In an adapted flow (dispatching review agents
     # directly, then calling `pass` at the end) the start-review claim is easily

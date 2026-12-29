@@ -1,6 +1,6 @@
 # Review mode selection (Phase 1)
 
-Run once, after Stage 0's gates and before the gate claim. It decides **which** review runs
+Run once, after Stage 0's gates and the gate claim (sge#3846). It decides **which** review runs
 (`full` / `delta` / `phase5-passthrough`); severity and label behaviour do not change.
 
 ### Re-review delta mode
@@ -57,7 +57,7 @@ Any mismatch or absent field → normal full/delta review.
 
 Default = merge-gate owner. Four flags narrow it:
 
-| Mode | Gate claim (P2) | Direct fixes (P6.5) | Label transitions (P6) | Auto-merge (P8) | Verdict `mode:` |
+| Mode | Gate claim (P1) | Direct fixes (P6.5) | Label transitions (P6) | Auto-merge (P8) | Verdict `mode:` |
 |---|---|---|---|---|---|
 | **default** | yes | yes (safe/in-scope) | yes | yes | `full` / `delta` / `phase5-passthrough` |
 | **`--no-fix`** | yes | **no — findings become comments** | yes | yes | append ` (no-fix)` |
