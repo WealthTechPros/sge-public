@@ -259,8 +259,12 @@
 # "sec"), so files under security/ were silently NOT classified as
 # security-sensitive. Added explicit (^|/)security/ and (^|/)secrets/
 # alternatives rather than relying on substring luck.
+# `^"` is a quoted name: git, `gh pr diff --name-only` and RL_JQ_QUOTE_ODD quote
+# one holding a control or non-ASCII character, and an anchored pattern can miss
+# it. So every quoted name counts as sensitive (sge#3928).
+RL_JQ_QUOTE_ODD='(if explode | any(.[]; . < 32 or . > 126) then tojson else . end)'
 rl_security_glob_regex() {
-  printf '%s\n' 'auth|(^|/)middleware/|token|secret|(^|/)config/|(^|/)crypto|migrat|(^|/)security/|(^|/)secrets/|login|session|jwt|passw(or)?d|credential|permission|rbac|(^|[^[:alnum:]])acl|acls?([^[:alnum:]]|$)|acls?(service|manager|polic|rule|entr|list|check|guard|provider|store|repo|config|util|helper|handler|middleware|filter|resolver|validator|evaluator)|cookie|csrf|(^|[^[:alnum:]])cors([^[:alnum:]]|$|config|policy|options|origin|handler|middleware)|oidc|saml|(^|[^[:alnum:]])sso([^[:alnum:]]|$|[a-su-z])|encrypt|decrypt|cipher|(^|[^[:alnum:]])certs?([^[:alnum:]]|$)|certif|(^|[^[:alnum:]])m?tls|webhook|(^|/)[.]env([.]|$)|(^|/)[.]github/workflows/|(^|/)hooks/|hooks[.]json|review-lib[.]sh|(^|/)[.]claude/sge[.]json$'
+  printf '%s\n' '^"|auth|(^|/)middleware/|token|secret|(^|/)config/|(^|/)crypto|migrat|(^|/)security/|(^|/)secrets/|login|session|jwt|passw(or)?d|credential|permission|rbac|(^|[^[:alnum:]])acl|acls?([^[:alnum:]]|$)|acls?(service|manager|polic|rule|entr|list|check|guard|provider|store|repo|config|util|helper|handler|middleware|filter|resolver|validator|evaluator)|cookie|csrf|(^|[^[:alnum:]])cors([^[:alnum:]]|$|config|policy|options|origin|handler|middleware)|oidc|saml|(^|[^[:alnum:]])sso([^[:alnum:]]|$|[a-su-z])|encrypt|decrypt|cipher|(^|[^[:alnum:]])certs?([^[:alnum:]]|$)|certif|(^|[^[:alnum:]])m?tls|webhook|(^|/)[.]env([.]|$)|(^|/)[.]github/workflows/|(^|/)hooks/|hooks[.]json|review-lib[.]sh|(^|/)[.]claude/sge[.]json$'
 }
 
 # Host dispatch for PR reads (SPEC-110 S4, issue #2985): `sge_gh_pr` runs
@@ -339,6 +343,22 @@ rl_scratch_file() {
   printf '%s\n' "${TMPDIR:-/tmp}/${base}"
 }
 
+# rl__changed_names <pr> <repo> -- the PR's changed files, one per line, with the
+# old name of each renamed file (a name-only diff lists only the new one, so a
+# file moved out of a security path would vanish, sge#3928). The files API names
+# are added because `--name-only` cuts a name at its last " b/". Unusual names are
+# quoted. Non-zero when either list cannot be read. Azure Repos lists both already.
+rl__changed_names() {
+  local names api
+  names=$(sge_gh_pr diff "$1" --repo "$2" --name-only) || return 1
+  if [ "$(sge_pr_host)" != azdo ]; then
+    api=$(gh api "repos/$2/pulls/$1/files?per_page=100" --paginate \
+            --jq '.[] | .filename, (.previous_filename // empty) | '"$RL_JQ_QUOTE_ODD") || return 1
+    [ -z "$api" ] || names=$(printf '%s\n%s' "$names" "$api" | awk '!seen[$0]++')
+  fi
+  printf '%s\n' "$names"
+}
+
 # Changed files at the PR head matching the security globs. Empty output (and
 # exit 0) = no security-sensitive files in the diff. Non-zero exit = the file
 # list could not be fetched — FAIL CLOSED: callers (rl_diff_risk, the Layer 1
@@ -360,7 +380,7 @@ rl_security_files() {
     if [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
       delta=$(gh api "repos/$repo/compare/$since...$head" 2>/dev/null \
                 | jq -r 'if type == "object" and .status == "ahead" and (.files | type) == "array" and (.files | length) < 300
-                         then (.files[] | .previous_filename, .filename | select(type == "string" and . != "")), "#ok" else empty end' 2>/dev/null \
+                         then (.files[] | .previous_filename, .filename | select(type == "string" and . != "") | '"$RL_JQ_QUOTE_ODD"'), "#ok" else empty end' 2>/dev/null \
                 | tr -d '\r')
       if [ "${delta##*$'\n'}" = "#ok" ] || [ "$delta" = "#ok" ]; then
         files=$(printf '%s\n' "$delta" | grep -v '^#ok$')
@@ -369,7 +389,7 @@ rl_security_files() {
       fi
     fi
   fi
-  files=$(sge_gh_pr diff "$pr" --repo "$repo" --name-only) || return 1
+  files=$(rl__changed_names "$pr" "$repo") || return 1
   printf '%s\n' "$files" | grep -iE "$(rl_security_glob_regex)" || true
 }
 
@@ -544,7 +564,7 @@ rl_diff_trivial() {
   head=$(gh api "repos/$repo/pulls/$pr" --jq '.head.sha' 2>/dev/null) || { echo 0; return 0; }
   [ -n "$base" ] && [ -n "$head" ] || { echo 0; return 0; }
 
-  files=$(sge_gh_pr diff "$pr" --repo "$repo" --name-only 2>/dev/null) || { echo 0; return 0; }
+  files=$(rl__changed_names "$pr" "$repo" 2>/dev/null) || { echo 0; return 0; }
   [ -n "$files" ] || { echo 0; return 0; }
 
   # Read the changed-file list into an array so the `git diff` pathspec is
@@ -559,6 +579,8 @@ rl_diff_trivial() {
   # --name-only is newline-delimited) so paths containing spaces survive intact.
   local -a filesarr=()
   while IFS= read -r f; do
+    # A quoted name is no pathspec: git would find no change in it (sge#3928).
+    case "$f" in '"'*) echo 0; return 0 ;; esac
     [ -n "$f" ] && filesarr+=("$f")
   done <<EOF
 $files
@@ -644,7 +666,7 @@ rl_diff_generated() {
   [ -n "$base_ref" ] && [ -n "$default_branch" ] && [ "$base_ref" = "$default_branch" ] \
     || { echo 0; return 0; }
 
-  files=$(sge_gh_pr diff "$pr" --repo "$repo" --name-only 2>/dev/null) || { echo 0; return 0; }
+  files=$(rl__changed_names "$pr" "$repo" 2>/dev/null) || { echo 0; return 0; }
   [ -n "$files" ] || { echo 0; return 0; }
 
   # HIGH RISK ALWAYS WINS: any security-sensitive path in the diff -> never
@@ -756,25 +778,16 @@ rl_prose_deny_regex()  {
 # sourced, and zsh does not split unquoted parameters, which is exactly how the
 # #1492 misclassification silently skipped @security-auditor dispatch.
 rl_diff_prose() {
-  local pr="$1" repo files prev f sec
+  local pr="$1" repo files f sec
   # Azure Repos (#3028): rename sources are not readable -> "not prose" (fail closed).
   if [ "$(sge_pr_host)" = azdo ]; then rl__azdo_unrouted rl_diff_prose; echo 0; return 0; fi
   repo=$(rl__repo) || { echo 0; return 0; }
 
-  files=$(sge_gh_pr diff "$pr" --repo "$repo" --name-only 2>/dev/null) || { echo 0; return 0; }
+  # RENAMES (#2227 review): `git mv skills/x/SKILL.md README.md` must be judged on
+  # BOTH paths, or the `skills/` one disappears and the PR skips review as prose.
+  # rl__changed_names lists both and fails when either list cannot be read.
+  files=$(rl__changed_names "$pr" "$repo" 2>/dev/null) || { echo 0; return 0; }
   [ -n "$files" ] || { echo 0; return 0; }
-
-  # RENAMES (#2227 review). A name-only diff with rename detection on lists only
-  # the NEW path: `git mv skills/x/SKILL.md README.md` shows `README.md` alone,
-  # and the `skills/` path — the only thing the denylist could have caught —
-  # disappears. Verified locally against a real `git mv`. Deleting a skill (or
-  # an agent definition, or a spec) by renaming it to a doc would otherwise be
-  # a pure-prose diff and skip review entirely. So fold every `previous_filename`
-  # into the set and judge it by the same allow/deny rules: a rename is a change
-  # to BOTH paths. Fail closed if the lookup fails.
-  prev=$(gh api "repos/$repo/pulls/$pr/files" --paginate \
-           --jq '.[].previous_filename // empty' 2>/dev/null) || { echo 0; return 0; }
-  [ -z "$prev" ] || files=$(printf '%s\n%s' "$files" "$prev")
 
   # Security guard evaluated against the list ALREADY fetched, not a second
   # `rl_security_files` call (#2227 review). One `gh` call instead of two on a
@@ -881,6 +894,12 @@ rl_diff_control_bearing() {
     fi
   fi
 
+  # The names are read line by line below, so one with a control character is
+  # never compared: it counts as an enforcement-script change (sge#3928).
+  if printf '%s' "$json" | jq -e 'any(.[] | .previous_filename, .filename | strings | explode[]; . < 32 or . == 127)' >/dev/null 2>&1; then
+    echo 1; return 0
+  fi
+
   local ci
   ci=$(printf '%s' "$json" | bash "$(dirname "${BASH_SOURCE[0]}")/review-tier.sh" ci-test-only 2>/dev/null \
          | jq -Rsc 'split("\n") | map(select(. != ""))' 2>/dev/null) || ci='[]'
@@ -938,19 +957,15 @@ rl_oracle_bearing_glob_regex() {
 # fall back to the diff's normal risk tier rather than force an expensive lens
 # that cannot be run reliably anyway).
 rl_diff_oracle_bearing() {
-  local pr="$1" repo files prev f
+  local pr="$1" repo files f
   # Azure Repos (#3028): rename sources are not readable -> "not detected" (fail closed).
   if [ "$(sge_pr_host)" = azdo ]; then rl__azdo_unrouted rl_diff_oracle_bearing; echo 0; return 0; fi
   repo=$(rl__repo) || { echo 0; return 0; }
 
-  files=$(sge_gh_pr diff "$pr" --repo "$repo" --name-only 2>/dev/null) || { echo 0; return 0; }
-  [ -n "$files" ] || { echo 0; return 0; }
-
   # Renames count — an oracle file renamed to something innocuous must not
   # lose its classification (same rationale as rl_diff_control_bearing).
-  prev=$(gh api "repos/$repo/pulls/$pr/files" --paginate \
-           --jq '.[].previous_filename // empty' 2>/dev/null) || { echo 0; return 0; }
-  [ -z "$prev" ] || files=$(printf '%s\n%s' "$files" "$prev")
+  files=$(rl__changed_names "$pr" "$repo" 2>/dev/null) || { echo 0; return 0; }
+  [ -n "$files" ] || { echo 0; return 0; }
 
   local re
   re=$(rl_oracle_bearing_glob_regex)
@@ -984,28 +999,16 @@ rl__findings_diff_paths() {   # <pr> [repo] -> the PR's changed-file set (incl. 
   # numbers collide across an org's repos routinely, so it would not even error.
   # Callers pass the target explicitly; the ambient fallback remains only for a
   # same-repo invocation where cwd IS the target.
-  local pr="$1" repo="${2:-}" files prev rc
+  local pr="$1" repo="${2:-}" files
   # Azure Repos (#3028): rename sources are not readable -> the caller reports `unverifiable`.
   if [ "$(sge_pr_host)" = azdo ]; then rl__azdo_unrouted rl__findings_diff_paths; return 1; fi
   [ -n "$repo" ] || repo=$(rl__repo) || return 1
-  files=$(sge_gh_pr diff "$pr" --repo "$repo" --name-only 2>/dev/null) || return 1
+  # "Could not determine renames" fails the whole lookup (#2228 review), so the
+  # caller reports `unverifiable` rather than calling a renamed-away path foreign.
+  # Deliberately not truncated below GitHub's 3000-file cap: a short list would
+  # discard a correct review as a false `bleed`.
+  files=$(rl__changed_names "$pr" "$repo" 2>/dev/null) || return 1
   [ -n "$files" ] || return 1
-  # Distinguish "no renames in this PR" from "could not determine renames"
-  # (#2228 review): degrading a failed lookup to "renamed nothing" would make a
-  # finding citing a legitimately renamed-away path read foreign, producing a
-  # false bleed and a discard-and-re-dispatch of a correct review. Fail the
-  # whole lookup instead, so the caller reports `unverifiable` — the same
-  # posture the primary diff fetch already takes.
-  # Pagination is bounded by the endpoint, not merely by `--paginate` (#2228
-  # code-scanning EA4): GitHub caps `pulls/N/files` at 3000 entries, so this is
-  # at most 30 requests at the 100/page set here. Deliberately NOT truncated
-  # below that: a short rename list makes a finding citing a legitimately
-  # renamed-away path read foreign, i.e. a false `bleed` that discards a correct
-  # review. Completeness is the fail-safe direction for this lookup.
-  prev=$(gh api "repos/$repo/pulls/$pr/files?per_page=100" --paginate \
-           --jq '.[].previous_filename // empty' 2>/dev/null); rc=$?
-  [ "$rc" -eq 0 ] || return 1
-  [ -z "$prev" ] || files=$(printf '%s\n%s' "$files" "$prev")
   printf '%s\n' "$files"
 }
 
