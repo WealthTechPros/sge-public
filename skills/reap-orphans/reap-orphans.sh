@@ -30,6 +30,12 @@
 # stale or contradictory record is report-only. Copilot command lines are never
 # printed. Only the single Copilot PID is signalled (never its tree).
 #
+# HUNG PLUGIN HOOKS (sge#3898). A shell whose script is one of this plugin's
+# hooks/*.sh and that has run longer than HOOK_TIMEOUT_SEC is reaped whatever its
+# parent is: Claude Code stopped waiting for it long ago. The default, 600, is
+# Claude Code's own default and above every timeout in hooks/hooks.json. Checked
+# again just before TERM. This shell and its ancestors are left alone.
+#
 # Usage: reap-orphans.sh [--dry-run]
 #   Kills with TERM, re-checks after a short grace, then KILL; oldest first.
 #   Every generic kill (or would-kill) is logged as "pid=.. age=..s ppid=.. :: args".
@@ -319,11 +325,29 @@ in_kept_copilot_tree() {
   return 1
 }
 
+HOOK_TIMEOUT_SEC="$(num_or "${HOOK_TIMEOUT_SEC:-}" 600)"
+[ "$HOOK_TIMEOUT_SEC" -ge 120 ] || HOOK_TIMEOUT_SEC=120   # a younger hook may still be running
+HOOK_NAMES="git-policy-guard"
+HOOK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+for f in "$HOOK_ROOT"/hooks/*.sh; do
+  [ -f "$f" ] && { f="${f##*/}"; HOOK_NAMES="$HOOK_NAMES|${f%.sh}"; }
+done
+HOOK_RE="^([^ ]*/)?(ba|z|da)?sh(\.exe)?( -[abd-rt-z]+)* ([^- ][^ ]*)/hooks/($HOOK_NAMES)\.sh( |\$)"
+# is_hung_hook <etimes> <args>: never `bash -c` or `bash -s`, which only name the hook. The
+# hook must be this plugin's: under this script's own root, or in a folder named sge
+# or a version folder in it (another installed version of it).
+is_hung_hook() {
+  { [ "$1" -gt "$HOOK_TIMEOUT_SEC" ] 2>/dev/null && [[ "$2" =~ $HOOK_RE ]]; } || return 1
+  [ "${BASH_REMATCH[5]}" = "$HOOK_ROOT" ] || [[ "${BASH_REMATCH[5]}" =~ (^|/)sge(/[0-9][^/]*)?$ ]]
+}
+HOOKS=()
+
 CANDIDATES=()
 while read -r pid ppid etimes kind args; do
   [ -n "${pid:-}" ] || continue
   case " $SELF_TREE " in *" $pid "*) continue ;; esac                  # self / ancestor
   [ "$kind" = none ] || continue                 # copilot lane owns copilot shapes
+  if is_hung_hook "$etimes" "$args"; then HOOKS+=("$pid $etimes $args"); continue; fi
   grep -qiE "$PROTECT_RE" <<<"$args" && continue             # never-kill
   grep -qiE "$ZOMBIE_NAME_RE" <<<"$args" || continue         # 1. reapable name
   if [ "$ppid" -ne 1 ] && kill -0 "$ppid" 2>/dev/null; then continue; fi # 2. orphaned
@@ -339,11 +363,24 @@ if [ "$STORE_OK" -ne 1 ] && [ "$((CP_LIVE + CP_KEPT + CP_SERVER + CP_RELATED + $
   echo "Preview optional tracking: node \"$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/copilot-hooks.mjs\" --print (installs nothing)."
 fi
 
-if [ "${#CANDIDATES[@]}" -eq 0 ] && [ "${#COPILOT_REAP[@]}" -eq 0 ]; then
+if [ "$((${#CANDIDATES[@]} + ${#COPILOT_REAP[@]} + ${#HOOKS[@]}))" -eq 0 ]; then
   echo "No eligible orphaned debris found (uncertain processes are kept)."
 fi
 
 reaped=0
+for h in ${HOOKS[@]+"${HOOKS[@]}"}; do
+  read -r pid etimes args <<<"$h"
+  if [ "$DRY" -eq 1 ]; then echo "  WOULD KILL pid=$pid age=${etimes}s hung hook :: $args"; continue; fi
+  # The same process still: this pid, this command, at least as old.
+  now="$(list 2 | awk -v p="$pid" '$1 == p { print; exit }')"; read -r _ _ nsec nargs <<<"$now"
+  if [ "$nargs" != "$args" ] || ! [ "${nsec:-0}" -ge "$etimes" ] 2>/dev/null; then echo "  SKIP pid=$pid hung hook: gone or changed"; continue; fi
+  echo "  KILL pid=$pid age=${etimes}s hung hook :: $args"
+  do_kill TERM "$pid"; nap 1
+  # The number can belong to another process by now.
+  now="$(list 3 | awk -v p="$pid" '$1 == p { print; exit }')"; read -r _ _ nsec nargs <<<"$now"
+  if [ "$nargs" = "$args" ] && [ "${nsec:-0}" -ge "$etimes" ] 2>/dev/null; then do_kill KILL "$pid"; fi
+  reaped=$((reaped + 1))
+done
 # Oldest first: killing a parent often takes its children with it.
 if [ "${#CANDIDATES[@]}" -gt 0 ]; then
   while read -r etimes pid ppid args; do
@@ -400,7 +437,7 @@ if [ "$((CP_LIVE + CP_KEPT + CP_SERVER + CP_RELATED + ${#COPILOT_REAP[@]}))" -gt
 fi
 
 if [ "$DRY" -eq 1 ]; then
-  if [ "$(( ${#CANDIDATES[@]} + ${#COPILOT_REAP[@]} ))" -gt 0 ]; then echo "(dry run) $(( ${#CANDIDATES[@]} + ${#COPILOT_REAP[@]} )) reapable."; fi
+  if [ "$(( ${#CANDIDATES[@]} + ${#COPILOT_REAP[@]} + ${#HOOKS[@]} ))" -gt 0 ]; then echo "(dry run) $(( ${#CANDIDATES[@]} + ${#COPILOT_REAP[@]} + ${#HOOKS[@]} )) reapable."; fi
 elif [ "$((reaped + cp_reaped))" -gt 0 ] || [ "${#CANDIDATES[@]}" -gt 0 ] || [ "${#COPILOT_REAP[@]}" -gt 0 ]; then
   echo "Reaped $((reaped + cp_reaped))."
 fi

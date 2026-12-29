@@ -12,7 +12,7 @@ allowed-tools: Bash(pwsh:*), Bash(powershell:*), Bash(bash:*)
 Kill leaked process debris (Claude Code, and provably abandoned GitHub Copilot CLI orphans) whose parent is dead, protect the current session tree, and report live resource hogs for human review — without ever touching a live session. `--heavy` adds the dev-box reset (Playwright/headless Chromium, WSL) that used to be `/sge:cleanup` (#2915).
 
 ## Out of scope
-- Killing live sessions or any process whose parent is still running
+- Killing live sessions or any process whose parent is still running (a plugin hook past its timeout is the exception, below)
 - Auto-killing live high-memory processes (reports them; humans decide)
 - Environment integrity, capacity gating and throughput — that is `/sge:env-health`, which calls this skill for its reaping
 
@@ -46,6 +46,8 @@ Use `powershell` in place of `pwsh` if PowerShell 7 is not installed. From a rep
 - **Windows — [`reap-orphans.ps1`](reap-orphans.ps1).** Protects the current session tree, kills only orphaned `claude`/`node`/`bash` whose parent is dead (plus proven-abandoned Copilot orphans, below), and reports live hogs. With `-Heavy` it first runs [`heavy-reset.ps1`](heavy-reset.ps1).
 - **Live sessions whose launcher exited (Windows, #3597).** A dead parent alone is not proof of debris. When an orphan tree holds a running Claude session, that session, its whole tree and its ancestors up to the orphaned root are kept. Such a session is either the Claude Desktop app root (a `claude.exe` with Electron `--type=` helper children, which hosts Claude Code background sessions) or a headless sub-agent (`claude -p`/`--print`/`--output-format`/`--input-format`, native or node-hosted `@anthropic-ai/claude-code`). Each is reported as a `KEEP ... [orphaned sub-agent of a live session: <kind>]` line with a count, kept apart from the `KILL`/`WOULD KILL` true orphans. An interactive `claude.exe` whose terminal died, an MCP `node.exe` and an Electron helper whose app root is gone are still reaped. A generic orphan younger than `GRACE_MIN` (default 30, the POSIX knob) is also kept and counted as a young orphan, because a live session's Git Bash tool shells routinely outlive their launcher on Windows.
 - **macOS/Linux — [`reap-orphans.sh`](reap-orphans.sh).** Reaps a process only when all three hold: a known-reapable test/dev-server or hung-install name, an orphaned parent (PID 1 or dead), and an age past the grace window (default 30 min). MCP servers, `claude`, language servers and the session tree are never reaped. The repo's `CLAUDE.md` may extend `ZOMBIE_NAME_RE`, `PROTECT_RE` and `GRACE_MIN`. Kills are TERM, then KILL, oldest first, each logged.
+
+- **Hung plugin hooks (both, sge#3898).** A shell running one of this plugin's `hooks/*.sh` for longer than `HOOK_TIMEOUT_SEC` (default 600, at least 120) is reaped even when its parent is alive or it belongs to this session, because Claude Code has stopped waiting for it. It is checked again just before each signal. A hook counts as this plugin's when it is under the reaper's own plugin folder or directly in a folder named `sge` or a version folder in it (another installed version). Other shells, other plugins' hooks and `bash -c` or `bash -s` lines are not touched by this rule.
 
 ### The heavy reset never touches a live browser
 

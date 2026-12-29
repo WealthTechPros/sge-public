@@ -29,6 +29,13 @@
 # or headless claude sub-agent is a running session, not debris: it is kept with its
 # tree and reported as "orphaned sub-agent of a live session" (see the block below).
 #
+# HUNG PLUGIN HOOKS (sge#3898). A shell whose script is one of this plugin's
+# hooks/*.sh and that has run longer than HOOK_TIMEOUT_SEC (default 600, Claude
+# Code's own default and above every timeout in hooks/hooks.json) is reaped
+# whatever its parent is, in the current session too: Claude Code stopped waiting
+# for it long ago. Checked again just before the stop. This process and its
+# ancestors are left alone.
+#
 # Usage: pwsh -File reap-orphans.ps1 [-Heavy [-NoWSL]] [-DryRun] [-HogMB <MB>]
 #
 # Test seams (fixtures only; never needed in real use):
@@ -399,6 +406,28 @@ while ($changed) {
   }
 }
 
+# Hung hooks. The same command and start identity are asked for again before the stop.
+$HookTimeoutSec = [math]::Max(120, (ConvertTo-Seconds $env:HOOK_TIMEOUT_SEC 600))   # at least 120: a younger hook may still be running
+$hookNames = @('git-policy-guard') + @(Get-ChildItem -Path (Join-Path $PSScriptRoot '../../hooks/*.sh') -File | ForEach-Object { $_.BaseName })
+$hookRoot = [regex]::Escape(((Resolve-Path (Join-Path $PSScriptRoot '../..')).Path -replace '\\', '/'))
+# This plugin's hooks only: under this script's own root, or in a folder named sge or a version folder in it.
+$hookRe = '^(' + $hookRoot + '|(.*/)?sge(/[0-9][^/]*)?)/hooks/(' + (($hookNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\.sh$'
+function Test-HungHook($proc) {
+  if ($proc.Name -notin @('bash.exe', 'sh.exe') -or $proc.AgeSec -le $HookTimeoutSec) { return $false }
+  if ($proc.AgeSec -eq [int64]::MaxValue) { return $false }   # age unknown
+  $words = @(Split-CommandLine $proc.CommandLine | ForEach-Object { $_ } | Select-Object -Skip 1)
+  foreach ($word in $words) {
+    if ($word -cmatch '^-[A-Za-z]*[cs]') { return $false }   # bash -c or -s: it may only name the hook
+    if ($word -notmatch '^-[a-z]+$') { return [bool](($word -replace '\\', '/' -replace '^/([a-z])/', '$1:/') -match $hookRe) }
+  }
+  return $false
+}
+$ancestors = New-Object System.Collections.Generic.HashSet[int]
+$cursor = $SelfPid
+while ($alive.ContainsKey($cursor) -and $ancestors.Add($cursor)) { $cursor = [int]$alive[$cursor].ParentProcessId }
+$hungHooks = @($alive.Values | Where-Object { -not $ancestors.Contains([int]$_.ProcessId) -and (Test-HungHook $_) } | Sort-Object ProcessId)
+foreach ($proc in $hungHooks) { [void]$kill.Remove([int]$proc.ProcessId) }
+
 if ($FixtureMode) {
   Write-Output "=== reap-orphans  (fixture) ==="
 } else {
@@ -421,7 +450,18 @@ if (-not $script:StoreOk -and ($cpLive + $cpKept + $cpServer + $cpRelated + $cpR
   Write-Output "Preview optional tracking: node `"$PSScriptRoot\copilot-hooks.mjs`" --print (installs nothing)."
 }
 
-if ($kill.Count -eq 0 -and $cpReap.Count -eq 0) {
+$phase = 2
+foreach ($proc in $hungHooks) {
+  $line = "{0,-10} hung hook   PID {1,-7} age {2}s" -f $(if ($DryRun) { 'WOULD KILL' } else { 'KILL' }), $proc.ProcessId, $proc.AgeSec
+  # A fresh table for each one: an earlier stop takes time, and a number can be reused.
+  $hookTable = if ($DryRun) { $alive } else { Get-ProcTable $phase }; $phase = 3
+  $again = $hookTable[[int]$proc.ProcessId]
+  if (-not $again -or $again.Identity -cne $proc.Identity -or -not (Test-HungHook $again)) { Write-Output "  SKIP hung hook PID $($proc.ProcessId): gone or changed"; continue }
+  Write-Output "  $line"
+  if (-not $DryRun) { Stop-Target $proc.ProcessId }
+}
+
+if ($kill.Count -eq 0 -and $cpReap.Count -eq 0 -and $hungHooks.Count -eq 0) {
   Write-Output "No eligible orphaned debris found (uncertain processes are kept)."
 }
 if ($kill.Count -gt 0) {
