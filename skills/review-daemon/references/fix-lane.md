@@ -94,7 +94,10 @@ line always is.
 **Loop safety** (`fix_lane.py::FixLedger`):
 
 - one fix per `(repo, pr, head_sha)`, never re-dispatched against the same head.
-  An unknown head is not eligible. **Conflicts only (sge#3239):** the dedupe is
+  An unknown head is not eligible. **One exception (sge#3896):** a trusted review that
+  asks for changes on the same head *after* the attempt allows one more, up to the
+  attempt cap. While it waits, the PR gets one comment per head saying why and who acts;
+  at the cap it gets the cap comment and `needs-human`. **Conflicts only (sge#3239):** the dedupe is
   also keyed on the base branch tip SHA (`ReviewableChange.base_sha`, from the
   poll's `baseRef.target.oid`), because a conflict is a property of head *and*
   base: when main advances, a parked or failed conflict at the same head is
