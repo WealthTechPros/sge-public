@@ -25,7 +25,7 @@ Read/Grep/Glob for diff and specs → Bash for the quality suite → `gh` for th
 This file is enough for an ordinary review. **Open a reference only when the step that names it applies.**
 
 - **Never touch the main workspace.** Changes (Phases 6.5, 7) happen in an isolated worktree on the PR's head branch, created at the first fix. Run `resume-or-create.sh decide` (purpose `pr-review`) first; `backoff` = held ([`worktrees`](../worktrees/SKILL.md#pr-scoped-lanes-pr-review--pr-fix--qa---same-helper-purpose-param-issue-2214)).
-- **Cortex:** `search_nodes` for review gotchas at start, `create_entities` for any `pattern`/`convention`/`gotcha` before every exit; skip if unavailable ([rules](../lib/cortex-review-lane.md)).
+- **Cortex:** `search_nodes` for review gotchas after the claim, `create_entities` for any `pattern`/`convention`/`gotcha` before every exit; skip if unavailable ([rules](../lib/cortex-review-lane.md)).
 - Not `context: fork`: a forked context cannot spawn subagents (`/sge:qa-audit`/`/sge:sge-align` fork instead — one doctrine).
 
 ## Usage
@@ -89,10 +89,18 @@ ACTIVE_LANE=$(rl_lane_manifest_active "$PR" review)
 
 1. **`state` is `MERGED` or `CLOSED`** → stop (`rl_idempotency_check`).
 2. **`pr-reviewed` present AND `sge-verdict` `commit:` == `headRefOid`** → stop (`rl_idempotency_check`).
-3. **`pr-reviewing` present** → likely in flight; `start-review` refuses a claim younger than `SGE_REVIEW_CLAIM_TTL_MIN` (30 min) with exit 3. On exit 3, back off and report; do not bypass the script with raw label edits. Older claims are taken over (`--force-claim` forces it).
+3. **`pr-reviewing` present** → `start-review` refuses a claim younger than `SGE_REVIEW_CLAIM_TTL_MIN` (30 min) with exit 3. On exit 3, back off and report; do not bypass the script with raw label edits. Older claims are taken over.
 4. **Holds** — **run it here**: [`hold-handling.md`](references/hold-handling.md). `isDraft` → skip; the reviewer NEVER runs `gh pr ready` (#1291). `hold` alone → normal review ending in `held` or `fail`. A `do-not-merge`/`needs-human`/`blocked` label or sign-off-pending marker → advisory. A `HOLD:` body marker → `apply-hold`. Fail-closed.
 
-**Pick the mode before claiming the gate:** same head as the last verdict → re-assert it · new commits → **delta** (light depth unless they add a full-tier path; earlier findings stay in force) · Phase 5 **pass-through** · else full. A prior verdict or `sge-phase5-verdict` marker exists → **run it here**: [`mode-selection.md`](references/mode-selection.md). `T0`/`T1` cap: [`tier-scaling.md`](references/tier-scaling.md).
+**Claim now, before any other read (#3846):**
+
+```bash
+[ "$REVIEW_MODE" = "advisory" ] || "$SGE_ROOT/skills/pr-review/pr-labels.sh" start-review $PR
+```
+
+Advisory never claims (#754); `pass` refuses an unclaimed PR (exit 7). The claim is a **binding exit obligation** (Phase 9): a stop before the verdict runs `release-review $PR` (not when deferred). Run `pr-labels.sh heartbeat $PR` after dispatch, after each fix commit and on each CI poll.
+
+**Pick the mode:** same head as the last verdict → re-assert it · new commits → **delta** (earlier findings stay in force) · Phase 5 **pass-through** · else full. A prior verdict or `sge-phase5-verdict` marker exists → **run it here**: [`mode-selection.md`](references/mode-selection.md). `T0`/`T1` cap: [`tier-scaling.md`](references/tier-scaling.md).
 
 **Stage 1, bot reviewers (Copilot/CodeQL/Dependabot/Semgrep/`[bot]`):** `BOT_SIGNAL=$(rl_bot_signal "$PR")` gives `BOT_FINDINGS` for Phases 2, 4 and 5.
 
@@ -117,14 +125,6 @@ Dispatch exactly the plan `"$SGE_ROOT/skills/pr-review/review-tier.sh" depth` pr
 **Budget.** Each tier has a wall-clock, token and tool-call budget; when it runs out report **partial** and set `budget_exceeded`. PR Warden hard cap: 600 s light/standard, 900 s full. Start every required lane at once, backgrounded. `not_completed` only for a lane still running at the soft deadline: never a pass; an unrunnable required lane → `incomplete`, not `fail` (SPEC-090): post it as a COMMENT, run neither `pass` nor `fail`, and end with `pr-labels.sh release-review` ([budgets and rules](references/dispatch-scaling.md#hard-time-cap-sge2980-spec-090-21)).
 
 **Pragmatism.** Effort-depth tier picked before dispatch from `DIFF_RISK`: `high` → `max`/`ultra`; `low`/`medium` → fewer, high-confidence findings scoped to the diff. Trust the PR's own tests. Deep verification is reserved for high risk, with no suite re-run. Windows `git show ref:path` needs `MSYS_NO_PATHCONV=1`.
-
-### Claim the review (label gate)
-
-```bash
-[ "$REVIEW_MODE" = "advisory" ] || "$SGE_ROOT/skills/pr-review/pr-labels.sh" start-review $PR
-```
-
-Advisory never claims (#754). Otherwise claim FIRST: `pr-labels.sh pass` refuses an unclaimed PR with exit 7. The claim is a **binding exit obligation** (Phase 9). Run `pr-labels.sh heartbeat $PR` after dispatch, after each fix commit and on each CI poll.
 
 ### Dispatch
 
@@ -176,7 +176,7 @@ When they apply: **diff coverage** when `coverage_floor` is declared ([`diff-cov
 
 ## Phase 5: Aggregate and Report
 
-Merge all agents' JSON findings **plus `BOT_FINDINGS`**: de-duplicate (file+line+category), apply the blocker rule, fold in quality gates. Post `## PR Review: #N — title`, branch → base, linked issue, file counts, then sections ("None" if empty): **Issue Requirements Validation** (4.1 table) · **Quality Gates** (static/lint/tests, coverage) · **Code Review** (Blockers/Major/Minor) · **Security Review** · **PR Comments Addressed** · **Contradictions** (re-derived facts that contradict the brief, issue, or a prior verdict) · **Recommendation** (**APPROVE / REQUEST_CHANGES / COMMENT** + 1–2 lines).
+Merge all agents' JSON findings **plus `BOT_FINDINGS`**: de-duplicate (file+line+category), apply the blocker rule, fold in quality gates. Post `## PR Review: #N — title`, branch → base, linked issue, file counts, then sections ("None" if empty): **Issue Requirements Validation** (4.1 table) · **Quality Gates** (static/lint/tests, coverage) · **Code Review** (Blockers/Major/Minor) · **Security Review** · **PR Comments Addressed** · **Contradictions** (re-derived facts that contradict the brief, issue, or a prior verdict) · **Recommendation** (**APPROVE / REQUEST_CHANGES / COMMENT** + 1–2 lines) · `rl_label_outcome_line` ([lifecycle](README.md)).
 
 ### Verify against head before the verdict (issue #397)
 

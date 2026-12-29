@@ -19,9 +19,17 @@ age and **defer one cycle**. Advisory only; a stale or absent claim proceeds nor
 
 ## Claiming the gate is unskippable and binding
 
-- `start-review` is the FIRST thing a review does, including an adapted flow that dispatches agents
-  directly. `pr-labels.sh pass` **refuses with exit 7** on a PR carrying neither label;
-  `--skip-claim-check` is the loud escape hatch for a deliberately unclaimed inline review.
+- `start-review` is the FIRST write a review makes, at the end of Stage 0 and before any other read
+  (sge#3846), including an adapted flow that dispatches agents directly. Only the Stage 0 gates come
+  first, because each can end the run with no claim: merged or closed, already reviewed at this head
+  (`start-review` would take that `pr-reviewed` off), another lane's live claim, a draft, or a hold
+  that makes the run advisory. `pr-labels.sh pass` **refuses with exit 7** on a PR carrying neither
+  label; `--skip-claim-check` is the loud escape hatch for a deliberately unclaimed inline review.
+- The claim comment says what the label means: "Review in progress by `<reviewer>`. Do not merge
+  while `pr-reviewing` is on. Ready to merge only when `pr-reviewed` is on, `changes-requested` is
+  off, CI is green and the review is APPROVED on the current head."
+- A run that stops after the claim and before a verdict ends with `pr-labels.sh release-review $PR`.
+  Under the [deferred gate](deferred-gate.md) it does not: the controller owns claim cleanup.
 - Only this skill moves the gate labels. Never hand-roll `gh pr edit` on them.
 - Advisory mode never claims; `--no-fix` claims normally.
 
@@ -35,6 +43,14 @@ age and **defer one cycle**. Advisory only; a stale or absent claim proceeds nor
   call**: an `export` does not survive to the next Bash call.
 - A fresh claim (< `SGE_REVIEW_CLAIM_TTL_MIN`, default 30 min) held by another run exits 3: back off
   and report, never bypass with a raw label edit.
+
+## The verdict names the label outcome (sge#3846)
+
+End every verdict report, just above the `sge-verdict` fence, with the line
+`rl_label_outcome_line <pass|fail|incomplete|held|advisory|shadow>` prints for the outcome the gate
+step is about to apply (under the deferred gate the helper prints the `deferred` line whatever the
+argument, since the review moves no label). If that step then refuses or ends differently, post one comment with the
+corrected line, so the PR never states a label it does not carry. Lifecycle: [`README.md`](../README.md).
 
 ## Claim heartbeat
 

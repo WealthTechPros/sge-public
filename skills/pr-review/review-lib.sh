@@ -343,6 +343,29 @@ rl_scratch_file() {
   printf '%s\n' "${TMPDIR:-/tmp}/${base}"
 }
 
+# rl_label_outcome_line <pass|fail|incomplete|held|advisory|shadow|deferred> -- the one line
+# every verdict report carries so a reader never has to work out which gate label
+# the review left (sge#3846). Fixed text per outcome; anything else is exit 2 with
+# no output, so a typo cannot post a made-up outcome. Under the deferred gate
+# (SGE_REVIEW_DEFER_GATE=1) the review moves no label, so every known outcome
+# prints the `deferred` line.
+rl_label_outcome_line() {
+  local outcome="${1:-}"
+  case "$outcome" in
+    pass|fail|incomplete|held|advisory|shadow) [ "${SGE_REVIEW_DEFER_GATE:-}" != 1 ] || outcome=deferred ;;
+  esac
+  case "$outcome" in
+    deferred)   printf '%s\n' '**Label outcome:** no label change by this review; the review controller decides.' ;;
+    pass)       printf '%s\n' '**Label outcome:** `pr-reviewed` set.' ;;
+    fail)       printf '%s\n' '**Label outcome:** `changes-requested` set; `pr-reviewed` is off.' ;;
+    incomplete) printf '%s\n' '**Label outcome:** released with no verdict; this review set no gate label (an earlier `changes-requested` stays).' ;;
+    held)       printf '%s\n' '**Label outcome:** review passed, held for a person; nothing merges while `hold` is on.' ;;
+    advisory)   printf '%s\n' '**Label outcome:** no label change (advisory review).' ;;
+    shadow)     printf '%s\n' '**Label outcome:** `agent-reviewed` set, never `pr-reviewed` (shadow review).' ;;
+    *) echo "rl_label_outcome_line: expected pass|fail|incomplete|held|advisory|shadow|deferred, got '${1:-}'" >&2; return 2 ;;
+  esac
+}
+
 # rl__changed_names <pr> <repo> -- the PR's changed files, one per line, with the
 # old name of each renamed file (a name-only diff lists only the new one, so a
 # file moved out of a security path would vanish, sge#3928). The files API names
