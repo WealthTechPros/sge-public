@@ -483,6 +483,11 @@ rt_delta() {
                  then .files else null end' 2>/dev/null)
   [ -n "$new" ] && [ "$new" != "null" ] \
     || { printf 'full\tdelta: %s is not an ancestor of head, or the delta is unreadable or truncated -- fail closed to full\n' "${since:0:12}"; return 0; }
+  # Names are compared line by line below, so one with a control character would
+  # look like files from the base branch (sge#3928).
+  if printf '%s' "$new" | jq -e 'any(.[] | .previous_filename, .filename | strings | explode[]; . < 32 or . == 127)' >/dev/null 2>&1; then
+    printf 'full\tdelta: control character in a changed path -- fail closed to full\n'; return 0
+  fi
   # The PR's diff as the earlier review saw it.
   old=$(gh api "repos/$repo/compare/$base...$since" 2>/dev/null \
         | jq -c 'if type == "object" and (.files | type) == "array" and (.files | length) < 300

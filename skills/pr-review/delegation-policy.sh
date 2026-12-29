@@ -298,7 +298,9 @@ dp_hold_release_eligible() {
   local rc=0
   dp_categories_excluded "$order" "$cats" >/dev/null || rc=$?
   [ "$rc" -eq 1 ] || { _dp_no "excluded category (or exclusion check failed, rc=$rc)"; return 0; }
-  paths="$(gh api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)' 2>/dev/null)" \
+  # Read line by line below, so a name with a control character is an error: a person decides (sge#3928).
+  paths="$(gh api --paginate "repos/$repo/pulls/$pr/files" --jq '.[] | .filename, (.previous_filename // empty)
+      | if (explode | any(.[]; . < 32 or . == 127)) then error("control character in a name") else . end' 2>/dev/null)" \
     || { _dp_no "changed files unreadable"; return 0; }
   rc=0
   printf '%s\n' "$paths" | dp_paths_excluded "$order" >/dev/null || rc=$?
