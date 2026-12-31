@@ -66,7 +66,9 @@ esac
   under a delegation policy: `pr-labels.sh release-hold "$PR" --order "$HOLD_RELEASE_ORDER"` before
   `pass`, never for a hold a human applied ([`delegation-policy.md`](delegation-policy.md)).
 - After release, `pr-reviewed` for the current commit stands. PR Warden merges only on its own passes,
-  so where it has none it takes the label off and reviews the commit itself.
+  so where it has none it takes the label off and reviews the commit itself, unless a person
+  formally approved that exact commit on a PR that changes only ordinary paths (SPEC-090 §2.7): then
+  it leaves both alone. A label alone, whoever added it, skips nothing (sge#3878).
 - `sge-auto-merge.yml` runs only when `pr-reviewed` is added, so taking `hold` off a PR that already has
   the label starts nothing. Where neither PR Warden nor `/sge:pr-monitor` covers the repo, run
   `/sge:pr-review` again: it re-applies the label, and posts the approval a repo may require.
