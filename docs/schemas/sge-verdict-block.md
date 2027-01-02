@@ -302,6 +302,15 @@ daemon's merge gate accepts it only when the `carried_from` chain reaches a
 `full` pass through earlier trusted verdicts
 (`services/review-daemon-poc/approval_carry.py`).
 
+With `decision: docs-carried` (sge#3878) the same block carries PR Warden's own
+pass over commits that change only documentation: `carried_from` is the reviewed
+commit and the review text lists each commit covered. It is never a review of
+code. Under Warden's own authority it counts only while the daemon can prove
+again, from the host's record, that nothing but documents changed since that
+commit (`approval_carry.py`: `.md`, `.mdx`, `.rst` and `.adoc` files that no
+agent reads as instructions and no docs build could run, regular files, no
+rename or mode change).
+
 **Conditional fields (sge#2980).** Emitted only when they apply; absent means
 not applicable:
 
